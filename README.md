@@ -13,7 +13,7 @@ The M32's keys, strips, and pedal already play MPC tracks over USB. This project
 
 ## What you need
 
-- An Akai MPC running MPC 3 in standalone mode. The prebuilt helper targets the 32-bit ARM models, such as the MPC One+.
+- An Akai MPC running MPC 3 in standalone mode: a Gen 1 model such as the MPC One+ or Live II, or a Gen 2 model such as the Live III or One G2. The folder carries a helper for each.
 - A Komplete Kontrol M32, connected to the MPC by USB.
 - A way to copy a folder onto the MPC's User drive.
 
@@ -34,7 +34,7 @@ If you reach your MPC over SSH as root, run this from the unzipped folder, with 
 
 ```sh
 MPC="root@<mpc-address>"
-DEST="/media/acvs-content/MPC Documents/Devices/Komplete Kontrol M32"
+DEST="/storage/MPC Documents/Devices/Komplete Kontrol M32"
 
 ssh "$MPC" "mkdir -p '$DEST'"
 for f in *; do
@@ -42,10 +42,12 @@ for f in *; do
 done
 ```
 
+On an MPC Live III, MPC Documents lives under `/nvme`, so use `/nvme/MPC Documents` in `DEST`.
+
 ### Updating
 
 - After you change a script, turn Unverified Controller Scripts off and on again. The MPC reloads the scripts.
-- After you replace `m32helper`, restart the MPC app. The launcher starts the helper once per app start.
+- After you replace the helper, restart the MPC app. The launcher starts the helper once per app start.
 
 ## Controls
 
@@ -142,7 +144,9 @@ The M32 talks over USB in two ways. Its MIDI port carries the keys, strips, peda
 | `kompleteKontrolM32.ini` / `.lua` | Controller script for the M32's MIDI port. Handles the four knob pages and starts the helper on load. |
 | `kompleteKontrolM32Controls.ini` / `.lua` | Controller script for the helper's port. Handles the encoder, the buttons, and the lights. |
 | `helper/m32helper.c` | Reads the M32's HID reports and sends them as MIDI on an ALSA port named **M32 Controls**. Sets button lights from the CCs the script sends back. |
-| `helper/m32launch.c` | A tiny shared library. The main script loads it with `package.loadlib` from its own folder, and its constructor gives `m32helper` execute permission and starts it as a separate process. |
+| `helper/m32launch.c` | A tiny shared library. The main script loads it with `package.loadlib` from its own folder, and its constructor gives the helper execute permission and starts it as a separate process. |
+
+Each piece of native code comes in two builds: `libm32launch.so` and `m32helper` for Gen 1 MPCs (32-bit ARM), and `libm32launch64.so` and `m32helper64` for Gen 2 MPCs (64-bit ARM). The script tries the Gen 1 launcher first and then the Gen 2 one, and the MPC loads whichever matches it.
 
 The helper runs as its own process, one copy at a time. When you unplug the M32, the helper waits, finds the keyboard again on reconnect, and restores the lights.
 
@@ -152,21 +156,21 @@ The helper only reads the keyboard and sets button lights. It never writes the k
 
 ## Building the helper
 
-The release zip and `helper/out` hold prebuilt binaries for ARMv7 hard-float. To build them yourself, use Ubuntu or WSL with the ARM cross compiler and the ALSA headers:
+The release zip and `helper/out` hold prebuilt binaries for both generations. To build them yourself, use Ubuntu or WSL with both ARM cross compilers and the ALSA headers:
 
 ```sh
-sudo apt install gcc-arm-linux-gnueabihf libasound2-dev file
+sudo apt install gcc-arm-linux-gnueabihf gcc-aarch64-linux-gnu libasound2-dev file
 ```
 
-The build links against the MPC's own ALSA library. Copy it from the MPC, then pass its folder to the build script:
+Each build links against the MPC's own ALSA library. Copy it from a Gen 1 MPC, a Gen 2 MPC or both, then pass the folders to the build script, Gen 1 first. A `-` skips a generation:
 
 ```sh
-mkdir mpc-lib
-scp root@<mpc-address>:/usr/lib/libasound.so.2 mpc-lib/
-helper/build.sh mpc-lib
+mkdir gen1-lib
+scp root@<gen1-mpc-address>:/usr/lib/libasound.so.2 gen1-lib/
+helper/build.sh gen1-lib -
 ```
 
-The script writes `m32helper` and `libm32launch.so` to `helper/out` and prints each file's type, library dependencies, and highest glibc version.
+The script writes the helper and launcher for each generation to `helper/out` and prints each file's type, library dependencies, and highest glibc version.
 
 `python tools/make_release.py` packs the scripts and the helper into `dist/Komplete-Kontrol-M32.zip`, the same zip the releases carry.
 
@@ -186,7 +190,7 @@ ssh root@<mpc-address> cat /tmp/m32helper.log
 
 A healthy log shows the sequencer port opening, then the `hidraw` device the helper reads.
 
-**The screen shows "helper failed".** Check that `libm32launch.so` and `m32helper` sit in the same folder as `kompleteKontrolM32.lua`.
+**The screen shows "helper failed".** Check that both launchers and both helpers sit in the same folder as `kompleteKontrolM32.lua`.
 
 **The knobs work and the buttons do nothing.** Read the helper log, then restart the MPC app so the launcher starts the helper again.
 

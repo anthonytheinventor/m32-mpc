@@ -1,8 +1,8 @@
 // m32launch: a tiny library the M32 controller script loads with package.loadlib(path, "*").
-// Loading it runs start_helper() once, which starts m32helper (from the same folder) as a separate
-// process and returns at once. It does nothing else inside the MPC software.
-// It also gives m32helper execute permission first, so the files can reach the MPC by any route,
-// including ones that drop that permission.
+// Loading it runs start_helper() once, which starts the helper from the same folder as a separate
+// process and returns at once: m32helper in the 32-bit build, m32helper64 in the 64-bit build.
+// It does nothing else inside the MPC software. It gives the helper execute permission first, so
+// the files can reach the MPC by any route, including ones that drop that permission.
 
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -27,7 +27,11 @@ __attribute__((constructor)) static void start_helper(void) {
     memcpy(path, info.dli_fname, len + 1);
     char *slash = strrchr(path, '/');
     if (!slash) return;
-    const char exe[] = "m32helper";
+#if defined(__aarch64__)
+    const char exe[] = "m32helper64";  // Gen 2 MPCs: 64-bit only
+#else
+    const char exe[] = "m32helper";    // Gen 1 MPCs: 32-bit
+#endif
     if ((size_t)(slash + 1 - path) + sizeof exe > sizeof path) return;
     memcpy(slash + 1, exe, sizeof exe);
 

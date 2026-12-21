@@ -11,6 +11,8 @@ FILES = [
     ("kompleteKontrolM32Controls.lua", 0o644),
     ("helper/out/libm32launch.so", 0o644),
     ("helper/out/m32helper", 0o755),
+    ("helper/out/libm32launch64.so", 0o644),
+    ("helper/out/m32helper64", 0o755),
     ("LICENSE", 0o644),
 ]
 

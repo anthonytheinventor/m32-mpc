@@ -65,7 +65,11 @@ local swingStep = 0.04;                    -- 1% on the MPC's swing scale (50-75
 -- folder can have any name and live anywhere inside Devices. Set useHelper to false to run
 -- without the helper.
 local useHelper = true;
-local helperLauncherName = "libm32launch.so";
+-- One launcher per MPC generation; the MPC loads only the one built for it.
+local helperLaunchers = {
+    "libm32launch.so",                     -- Gen 1 MPCs (32-bit)
+    "libm32launch64.so",                   -- Gen 2 MPCs (64-bit)
+};
 
 -- The folder this script runs from, or nil if Lua cannot tell.
 local scriptSource = (function()
@@ -271,11 +275,15 @@ local function startHelper()
     if scriptFolder == nil then
         return "helper failed: script folder unknown";
     end
-    local ok, loaded, err = pcall(package.loadlib, scriptFolder .. "/" .. helperLauncherName, "*");
-    if ok and loaded then
-        return "helper started";
+    local reasons = {};
+    for _, name in ipairs(helperLaunchers) do
+        local ok, loaded, err = pcall(package.loadlib, scriptFolder .. "/" .. name, "*");
+        if ok and loaded then
+            return "helper started";
+        end
+        reasons[#reasons + 1] = name .. ": " .. tostring(ok and err or loaded);
     end
-    local message = "helper failed: " .. tostring(ok and err or loaded);
+    local message = "helper failed: " .. table.concat(reasons, "; ");
     print("kompleteKontrolM32: " .. message);
     return message;
 end
