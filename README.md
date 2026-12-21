@@ -15,62 +15,37 @@ The M32's keys, strips, and pedal already play MPC tracks over USB. This project
 
 - An Akai MPC running MPC 3 in standalone mode. The prebuilt helper targets the 32-bit ARM models, such as the MPC One+.
 - A Komplete Kontrol M32, connected to the MPC by USB.
-- SSH access to the MPC as root, for the install.
+- A way to copy a folder onto the MPC's User drive.
 
 ## Install
 
-The MPC loads controller scripts from the `Devices` folder of MPC Documents on its internal storage:
+1. Download `Komplete-Kontrol-M32.zip` from the [latest release](../../releases/latest) and unzip it. You get one folder, **Komplete Kontrol M32**.
+2. Copy that folder into the `Devices` folder inside **MPC Documents** on the MPC's **User** drive (its internal storage). If `Devices` doesn't exist yet, create it.
+3. On the MPC, open Preferences and turn on **Unverified Controller Scripts**.
+4. Connect the M32 by USB.
 
-```
-/media/acvs-content/MPC Documents/Devices
-```
+The screen shows **Komplete Kontrol M32 connected** with **helper started**, then **M32 buttons and encoder connected**.
 
-Copy these files there:
+The folder can have any name and sit anywhere inside `Devices`, as long as its six files stay together.
 
-| File | Destination |
-| --- | --- |
-| `kompleteKontrolM32.ini` | `Devices/` |
-| `kompleteKontrolM32.lua` | `Devices/` |
-| `kompleteKontrolM32Controls.ini` | `Devices/` |
-| `kompleteKontrolM32Controls.lua` | `Devices/` |
-| `helper/out/m32helper` | `Devices/m32/` |
-| `helper/out/libm32launch.so` | `Devices/m32/` |
+### Install over SSH
 
-`m32helper` needs execute permission, so copy the files over SSH. Run these commands from the repository folder, with your MPC's address in place of `<mpc-address>`:
+If you reach your MPC over SSH as root, run this from the unzipped folder, with your MPC's address in place of `<mpc-address>`:
 
 ```sh
 MPC="root@<mpc-address>"
-DEVICES="/media/acvs-content/MPC Documents/Devices"
+DEST="/media/acvs-content/MPC Documents/Devices/Komplete Kontrol M32"
 
-ssh "$MPC" "mkdir -p '$DEVICES/m32'"
-
-for f in kompleteKontrolM32.ini kompleteKontrolM32.lua \
-         kompleteKontrolM32Controls.ini kompleteKontrolM32Controls.lua; do
-    ssh "$MPC" "cat > '$DEVICES/$f'" < "$f"
+ssh "$MPC" "mkdir -p '$DEST'"
+for f in *; do
+    ssh "$MPC" "cat > '$DEST/$f'" < "$f"
 done
-
-for f in m32helper libm32launch.so; do
-    ssh "$MPC" "cat > '$DEVICES/m32/$f'" < "helper/out/$f"
-done
-
-ssh "$MPC" "chmod 755 '$DEVICES/m32/m32helper'"
 ```
-
-Then, on the MPC:
-
-1. Open Preferences and turn on **Unverified Controller Scripts**.
-2. Connect the M32 by USB.
-
-The screen shows **Komplete Kontrol M32 connected** with **helper started**, then **M32 buttons and encoder connected**.
 
 ### Updating
 
 - After you change a script, turn Unverified Controller Scripts off and on again. The MPC reloads the scripts.
 - After you replace `m32helper`, restart the MPC app. The launcher starts the helper once per app start.
-
-### Using a different folder
-
-`kompleteKontrolM32.lua` holds the full path to `libm32launch.so` in the `helperLauncher` constant near the top of the file. Edit that line if your Devices folder lives somewhere else. The launcher looks for `m32helper` in its own folder, so keep the two files together.
 
 ## Controls
 
@@ -167,7 +142,7 @@ The M32 talks over USB in two ways. Its MIDI port carries the keys, strips, peda
 | `kompleteKontrolM32.ini` / `.lua` | Controller script for the M32's MIDI port. Handles the four knob pages and starts the helper on load. |
 | `kompleteKontrolM32Controls.ini` / `.lua` | Controller script for the helper's port. Handles the encoder, the buttons, and the lights. |
 | `helper/m32helper.c` | Reads the M32's HID reports and sends them as MIDI on an ALSA port named **M32 Controls**. Sets button lights from the CCs the script sends back. |
-| `helper/m32launch.c` | A tiny shared library. The main script loads it with `package.loadlib`, and its constructor starts `m32helper` as a separate process. |
+| `helper/m32launch.c` | A tiny shared library. The main script loads it with `package.loadlib` from its own folder, and its constructor gives `m32helper` execute permission and starts it as a separate process. |
 
 The helper runs as its own process, one copy at a time. When you unplug the M32, the helper waits, finds the keyboard again on reconnect, and restores the lights.
 
@@ -177,7 +152,7 @@ The helper only reads the keyboard and sets button lights. It never writes the k
 
 ## Building the helper
 
-`helper/out` holds prebuilt binaries for ARMv7 hard-float. To build them yourself, use Ubuntu or WSL with the ARM cross compiler and the ALSA headers:
+The release zip and `helper/out` hold prebuilt binaries for ARMv7 hard-float. To build them yourself, use Ubuntu or WSL with the ARM cross compiler and the ALSA headers:
 
 ```sh
 sudo apt install gcc-arm-linux-gnueabihf libasound2-dev file
@@ -192,6 +167,8 @@ helper/build.sh mpc-lib
 ```
 
 The script writes `m32helper` and `libm32launch.so` to `helper/out` and prints each file's type, library dependencies, and highest glibc version.
+
+`python tools/make_release.py` packs the scripts and the helper into `dist/Komplete-Kontrol-M32.zip`, the same zip the releases carry.
 
 ## Troubleshooting
 
@@ -209,7 +186,7 @@ ssh root@<mpc-address> cat /tmp/m32helper.log
 
 A healthy log shows the sequencer port opening, then the `hidraw` device the helper reads.
 
-**The screen shows "helper failed".** Check that `libm32launch.so` sits at the path in `helperLauncher`, next to `m32helper`, and that `m32helper` has execute permission.
+**The screen shows "helper failed".** Check that `libm32launch.so` and `m32helper` sit in the same folder as `kompleteKontrolM32.lua`.
 
 **The knobs work and the buttons do nothing.** Read the helper log, then restart the MPC app so the launcher starts the helper again.
 

@@ -18,7 +18,7 @@
 -- change here (see knobModeFrom below).
 --
 -- The M32's buttons and 4-D encoder use USB HID, which a script cannot read. On load this script
--- starts m32helper (in Devices/m32), a separate program that turns them into MIDI on a port called
+-- starts m32helper (in the same folder as this script), a separate program that turns them into MIDI on a port called
 -- "M32 Controls"; kompleteKontrolM32Controls.lua handles that port.
 -----------------------------------------------------------------------------------------------
 
@@ -61,8 +61,25 @@ local scriptLastCC = 117;
 local faderStep = 1 / 127;                 -- volume, pan and send change per knob step
 local swingStep = 0.04;                    -- 1% on the MPC's swing scale (50-75%)
 
--- Loading this library starts m32helper once. Set to "" to run without the helper.
-local helperLauncher = "/media/acvs-content/MPC Documents/Devices/m32/libm32launch.so";
+-- Loading this library starts m32helper once. It sits in the same folder as this script, so the
+-- folder can have any name and live anywhere inside Devices. Set useHelper to false to run
+-- without the helper.
+local useHelper = true;
+local helperLauncherName = "libm32launch.so";
+
+-- The folder this script runs from, or nil if Lua cannot tell.
+local scriptSource = (function()
+    -- Level 1 is the function passed to pcall, which lives in the script file.
+    local ok, info = pcall(function() return debug.getinfo(1, "S"); end);
+    if ok and info ~= nil then
+        return info.source;
+    end
+    return nil;
+end)();
+local scriptFolder = nil;
+if type(scriptSource) == "string" then
+    scriptFolder = scriptSource:gsub("^@", ""):match("^(.*)/[^/]*$");
+end
 
 ------------------------------------- SHARED VARIABLES ----------------------------------------
 
@@ -248,14 +265,19 @@ end
 
 -- Start m32helper. Returns a short message for the screen.
 local function startHelper()
-    if helperLauncher == "" then
+    if not useHelper then
         return "helper off";
     end
-    local ok, loaded, err = pcall(package.loadlib, helperLauncher, "*");
+    if scriptFolder == nil then
+        return "helper failed: script folder unknown";
+    end
+    local ok, loaded, err = pcall(package.loadlib, scriptFolder .. "/" .. helperLauncherName, "*");
     if ok and loaded then
         return "helper started";
     end
-    return "helper failed: " .. tostring(ok and err or loaded);
+    local message = "helper failed: " .. tostring(ok and err or loaded);
+    print("kompleteKontrolM32: " .. message);
+    return message;
 end
 
 -- Every knob goes through the script, which turns each message into a twist, so a Q-Link never

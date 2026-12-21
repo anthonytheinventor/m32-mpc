@@ -1,6 +1,8 @@
 // m32launch: a tiny library the M32 controller script loads with package.loadlib(path, "*").
 // Loading it runs start_helper() once, which starts m32helper (from the same folder) as a separate
 // process and returns at once. It does nothing else inside the MPC software.
+// It also gives m32helper execute permission first, so the files can reach the MPC by any route,
+// including ones that drop that permission.
 
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -9,6 +11,7 @@
 #include <signal.h>
 #include <spawn.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -27,6 +30,10 @@ __attribute__((constructor)) static void start_helper(void) {
     const char exe[] = "m32helper";
     if ((size_t)(slash + 1 - path) + sizeof exe > sizeof path) return;
     memcpy(slash + 1, exe, sizeof exe);
+
+    struct stat st;
+    if (stat(path, &st) != 0) return;
+    if ((st.st_mode & 0111) != 0111) chmod(path, (st.st_mode & 07777) | 0755);
 
     posix_spawnattr_t attr;
     posix_spawnattr_init(&attr);
