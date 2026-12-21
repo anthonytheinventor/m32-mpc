@@ -1,4 +1,4 @@
-"""Build dist/Komplete-Kontrol-M32.zip: one folder holding everything the MPC needs."""
+"""Build dist/Komplete-Kontrol-M32.zip: one folder holding everything the MPC needs, plus the license."""
 import pathlib
 import zipfile
 
@@ -11,6 +11,7 @@ FILES = [
     ("kompleteKontrolM32Controls.lua", 0o644),
     ("helper/out/libm32launch.so", 0o644),
     ("helper/out/m32helper", 0o755),
+    ("LICENSE", 0o644),
 ]
 
 out = ROOT / "dist" / "Komplete-Kontrol-M32.zip"

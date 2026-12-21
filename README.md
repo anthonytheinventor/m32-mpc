@@ -26,7 +26,7 @@ The M32's keys, strips, and pedal already play MPC tracks over USB. This project
 
 The screen shows **Komplete Kontrol M32 connected** with **helper started**, then **M32 buttons and encoder connected**.
 
-The folder can have any name and sit anywhere inside `Devices`, as long as its six files stay together.
+The folder can have any name and sit anywhere inside `Devices`, as long as its files stay together.
 
 ### Install over SSH
 
@@ -191,3 +191,7 @@ A healthy log shows the sequencer port opening, then the `hidraw` device the hel
 **The knobs work and the buttons do nothing.** Read the helper log, then restart the MPC app so the launcher starts the helper again.
 
 **A button shows "M32 button N" on the screen.** That button has no job yet. To assign one, add its number to `buttonNotes` in `kompleteKontrolM32Controls.lua` with the name of an MPC control surface button.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
