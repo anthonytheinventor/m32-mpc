@@ -6,7 +6,8 @@ Use a Native Instruments Komplete Kontrol M32 as a full controller for a standal
 
 The M32's keys, strips, and pedal already play MPC tracks over USB. This project adds everything else:
 
-- **Knobs** drive all 16 Q-Links, an 8-track mixer, and a page of track and sequencer controls.
+- **Knobs** drive all 16 Q-Links, an 8-track mixer, and a page of track and sequencer controls. They turn endlessly.
+- **The screen** shows the name, value, and level of the knob you touch or turn.
 - **The 4-D encoder** works as the MPC's data wheel and cursor keys.
 - **The buttons** run transport, undo, tap tempo, mute, solo, and mode changes.
 - **The button lights** follow the MPC: Play, Rec, Loop, Metro, Arp, and Ideas show their current state.
@@ -64,7 +65,7 @@ On an MPC Live III, MPC Documents lives under `/nvme`, so use `/nvme/MPC Documen
 
 ### Knobs
 
-The M32's eight knobs have four pages. Switch pages on the keyboard with **<** and **>**.
+The M32's eight knobs have four pages. Switch pages on the keyboard with **<** and **>**. Each of those buttons lights up when there is a page in its direction.
 
 | Page | Job | Knobs 1–4 | Knobs 5–8 |
 | --- | --- | --- | --- |
@@ -88,20 +89,22 @@ The Perform page works on the current track:
 | 7 | Swing |
 | 8 | Bar: move the playhead by bars |
 
-Every knob moves its target from the target's current value, so nothing jumps when you switch pages or tracks.
+Every knob moves its target from the target's current value, so nothing jumps when you switch pages or tracks. The knobs have no end stops, and about one turn covers a target's full range. Tempo moves by 1 BPM per click and sequence length by 1 bar. Track, Preset, and Bar move one step every six clicks.
 
-In Absolute mode, the M32's default, a full turn covers the target's full range. When a knob and its target start at different places, the target moves a little faster or slower than the knob until the two line up. Track, Preset, and Bar move one step per knob click.
+### Screen
 
-Tempo and sequence length have ranges far wider than one turn can control, so a full turn covers 60 to 187 BPM and 1 to 128 bars, in whole steps. To use other ranges, edit `qlinkRanges` in `kompleteKontrolM32.lua`.
+Touch or turn a knob, and the M32's screen shows what it controls:
 
-#### Relative mode
+![Four M32 screens: the Q-Link page, the tempo, a track's volume, and the current track](docs/m32-screen.png)
 
-Out of the box, each M32 knob sends an Absolute value from 0 to 127 and stops sending at either end of that range. Relative mode removes those end stops, and each click then moves the target by one small step. To switch:
+Three seconds after you let go, the screen returns to the name of the current knob page.
 
-1. Connect the M32 to a computer and open the MIDI Assignment Editor in Komplete Kontrol.
-2. Set each knob to **Control Change** and **Relative**. Keep the default CC numbers.
+### Using the keyboard's own knobs and screen
 
-The script detects the mode from the values the knobs send and shows **M32 knobs: Relative** on the MPC screen when it picks up Relative mode. Both modes work with no changes on the MPC.
+To leave the knobs and the screen to the keyboard, set `useScreen` to `false` in `kompleteKontrolM32.lua` and reload the scripts. The knobs then send the MIDI messages you set in Komplete Kontrol, and messages for the Mixer and Perform pages appear on the MPC screen. The script detects Absolute and Relative mode from the values the knobs send.
+
+- **Absolute**, the M32's default: each knob stops at both ends, and a full turn covers the target's full range. When a knob and its target start at different places, the target moves a little faster or slower than the knob until the two line up. A full turn covers 60 to 187 BPM for tempo and 1 to 128 bars for sequence length. Edit `qlinkRanges` in the script to use other ranges.
+- **Relative**: the knobs have no end stops, and each click moves the target by one small step. To switch, connect the M32 to a computer and open the MIDI Assignment Editor in Komplete Kontrol. Set each knob to **Control Change** and **Relative**, and keep the default CC numbers.
 
 ### 4-D encoder
 
@@ -152,22 +155,25 @@ Buttons that act as an MPC button glow dim and turn bright while you hold them. 
 
 ## How it works
 
-The M32 talks over USB in two ways. Its MIDI port carries the keys, strips, pedal, and knobs. Its HID interface carries the buttons, the encoder, and the lights, and MPC controller scripts have no access to HID. A small helper program bridges that gap.
+The M32 talks over USB in two ways. Its MIDI port carries the keys, strips, pedal, and knobs. Its HID interface carries the buttons, the encoder, the lights, and the screen, and MPC controller scripts have no access to HID. A small helper program bridges that gap.
 
 | Part | Role |
 | --- | --- |
-| `kompleteKontrolM32.ini` / `.lua` | Controller script for the M32's MIDI port. Handles the four knob pages and starts the helper on load. |
-| `kompleteKontrolM32Controls.ini` / `.lua` | Controller script for the helper's port. Handles the encoder, the buttons, and the lights. |
-| `helper/m32helper.c` | Reads the M32's HID reports and sends them as MIDI on an ALSA port named **M32 Controls**. Sets button lights from the CCs the script sends back. |
+| `kompleteKontrolM32.ini` / `.lua` | Controller script for the M32's MIDI port. Handles the four knob pages, writes the text for the screen, and starts the helper on load. |
+| `kompleteKontrolM32Controls.ini` / `.lua` | Controller script for the helper's port. Handles the encoder, the buttons, and the lights, and passes knob turns on to the main script. |
+| `helper/m32helper.c` | Reads the M32's HID reports and sends them as MIDI on an ALSA port named **M32 Controls**. Sets button lights and draws on the screen from the messages the scripts send back. |
+| `helper/m32screen.h` | The font and layout for the 128×32 screen. |
 | `helper/m32launch.c` | A tiny shared library. The main script loads it with `package.loadlib` from its own folder, and its constructor gives the helper execute permission and starts it as a separate process. |
 
 Each piece of native code comes in two builds: `libm32launch.so` and `m32helper` for Gen 1 MPCs (32-bit ARM), and `libm32launch64.so` and `m32helper64` for Gen 2 MPCs (64-bit ARM). The script tries the Gen 1 launcher first and then the Gen 2 one, and the MPC loads whichever matches it.
 
-The helper runs as its own process, one copy at a time. When you unplug the M32, the helper waits, finds the keyboard again on reconnect, and restores the lights.
+The helper runs as its own process, one copy at a time. When you unplug the M32, the helper waits, finds the keyboard again on reconnect, and restores the lights, the screen, and the knobs.
 
 On the M32 Controls port, the helper sends a note on or off for each button, encoder push, and encoder tilt, and CC 20 for encoder turns. It accepts one CC per light: the CC number selects the light (0–20) and the value sets it to off (0), dim (4), or bright (7).
 
-The helper only reads the keyboard and sets button lights. It never writes the keyboard's settings or firmware.
+When the main script loads, it asks the helper to take over the knobs and the screen. The keyboard then reports knob turns over HID, and the helper sends them as CC 21–28 with relative values. The script sends screen text to the helper as sysex. The comment at the top of `helper/m32helper.c` lists every message.
+
+The keyboard forgets the takeover when you unplug it, and the helper ends it when the MPC app closes. The helper never writes the keyboard's settings or firmware.
 
 ## Building the helper
 
@@ -205,15 +211,19 @@ ssh root@<mpc-address> journalctl -f
 ssh root@<mpc-address> cat /tmp/m32helper.log
 ```
 
-A healthy log shows the sequencer port opening, then the `hidraw` device the helper reads.
+A healthy log shows the sequencer port opening, the `hidraw` device the helper reads, and **screen and knobs taken over**.
 
 **The screen shows "helper failed".** Check that both launchers and both helpers sit in the same folder as `kompleteKontrolM32.lua`.
 
 **The scripts stop loading after an MPC crash.** MPC turns enhancements off when it restarts from a crash. Turn on **Enable Enhancements** and **Unverified Controller Scripts** again.
 
-**The knobs work and the buttons do nothing.** Read the helper log, then restart the MPC app so the launcher starts the helper again.
+**The knobs work, and the buttons and the screen do nothing.** Read the helper log, then restart the MPC app so the launcher starts the helper again.
 
 **A button shows "M32 button N" on the screen.** That button has no job yet. To assign one, add its number to `buttonNotes` in `kompleteKontrolM32Controls.lua` with the name of an MPC control surface button.
+
+## Credits
+
+These projects documented the M32 and its close relative, the A49: [My Kontrol](https://github.com/Gori/my-kontrol), [kontrol-rs](https://github.com/UncleAndy/kontrol-rs), and [piano-appliance](https://github.com/Finnerdespin/piano-appliance).
 
 ## License
 

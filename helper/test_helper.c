@@ -3,6 +3,7 @@
 #define main m32helper_main
 #include "m32helper.c"
 #undef main
+#include <sys/wait.h>
 
 static char sent[4000];
 
@@ -43,13 +44,156 @@ static int check(const char *name, const Report *r, int n, const char *want) {
     return bad;
 }
 
-int main(void) {
+// Messages waiting for the helper, as the sequencer would deliver them.
+static snd_seq_event_t waiting[8];
+static int waiting_n, waiting_i;
+int snd_seq_event_input(snd_seq_t *h, snd_seq_event_t **ev) {
+    (void)h;
+    if (waiting_i >= waiting_n) { waiting_i = waiting_n = 0; return -EAGAIN; }
+    *ev = &waiting[waiting_i++];
+    return 0;
+}
+
+static void queue_sysex(const char *bytes, unsigned n) {
+    snd_seq_event_t *ev = &waiting[waiting_n++];
+    snd_seq_ev_clear(ev);
+    snd_seq_ev_set_sysex(ev, n, (void *)(size_t)bytes);
+}
+#define SYSEX(text) queue_sysex("\xF0\x7D" "M32" text "\xF7", sizeof("\xF0\x7D" "M32" text "\xF7") - 1)
+
+static int expect(const char *name, int ok) {
+    printf("%s  %s%s%s%s\n", ok ? "ok  " : "FAIL", name, ok ? "" : ": sent \"", ok ? "" : sent, ok ? "" : "\"");
+    return !ok;
+}
+
+// What the keyboard received: reads one report and compares its first bytes.
+static int got(int fd, const void *want, size_t n, size_t size) {
+    unsigned char buf[300];
+    return recv(fd, buf, sizeof buf, MSG_DONTWAIT) == (ssize_t)size && memcmp(buf, want, n) == 0;
+}
+static int got_picture(int fd) {
+    unsigned char seen[SCREEN_BYTES], buf[300];
+    for (int band = 0; band < 4; band += 2) {
+        const unsigned char head[] = {0xE0, 0, 0, (unsigned char)band, 0, 0x80, 0, 0x02, 0};
+        if (recv(fd, buf, sizeof buf, MSG_DONTWAIT) != SCREEN_REPORT_SIZE || memcmp(buf, head, sizeof head) != 0) return 0;
+        for (int i = 0; i < 256; i++) seen[band * 128 + i] = (unsigned char)~buf[9 + i];
+    }
+    return memcmp(seen, picture, sizeof seen) == 0;
+}
+static int nothing_left(int fd) { char c; return recv(fd, &c, 1, MSG_DONTWAIT) < 0; }
+
+static void send_knobs(int fd, const int *position) {
+    unsigned char buf[38] = {REPORT_ID};
+    for (int k = 0; k < KNOB_COUNT; k++) {
+        buf[KNOB_BYTE + 2 * k] = (unsigned char)position[k];
+        buf[KNOB_BYTE + 2 * k + 1] = (unsigned char)(position[k] >> 8);
+    }
+    if (write(fd, buf, sizeof buf) < 0) printf("write failed\n");
+}
+
+static int check_screen_and_knobs(void) {
+    const unsigned char take[] = {0xA0, 0x03, 0x04}, give[] = {0xA0, 0x07, 0x00};
+    unsigned char flags[FLAG_BYTES] = {0};
+    int sv[2], bad = 0, encoder = 0, knobs[KNOB_COUNT] = {0}, start = 0, position[KNOB_COUNT] = {0};
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) != 0) return 1;
+#define TURN(k, value) (sent[0] = 0, position[(k) - 1] = (value), send_knobs(sv[1], position), \
+                        read_hid(sv[0], flags, &encoder, knobs, &start))
+
+    TURN(3, 984);
+    TURN(3, 992);
+    bad += expect("knobs stay silent until taken over", sent[0] == 0);
+
+    sent[0] = 0;
+    SYSEX("\x03\x33" "Cutoff\n40%");
+    read_seq(sv[0]);
+    bad += expect("text before the takeover waits", nothing_left(sv[1]));
+    SYSEX("\x01");
+    read_seq(sv[0]);
+    bad += expect("takeover, then the waiting text", got(sv[1], take, 3, 3) && got_picture(sv[1]) &&
+                  nothing_left(sv[1]) && strcmp(sent, "cc29=127 ") == 0);
+
+    TURN(3, 0);
+    bad += expect("knob wraps upward", strcmp(sent, "cc23=1 ") == 0);
+    TURN(3, 976);
+    bad += expect("knob wraps downward", strcmp(sent, "cc23=125 ") == 0);
+    TURN(3, 1);
+    bad += expect("wrap one count short still counts right", strcmp(sent, "cc23=3 ") == 0);
+    TURN(8, 80);
+    bad += expect("knob 8, ten clicks at once", strcmp(sent, "cc28=10 ") == 0);
+
+    SYSEX("\x03\x01" "One\n1");
+    SYSEX("\x03\x65" "Two\n2");
+    read_seq(sv[0]);
+    bad += expect("only the last of two texts is drawn", got_picture(sv[1]) && nothing_left(sv[1]));
+
+    unsigned char whole[SCREEN_BYTES];
+    memcpy(whole, picture, sizeof whole);
+    memset(picture, 0, sizeof picture);
+    queue_sysex("\xF0\x7DM32\x03\x65Tw", 9);
+    queue_sysex("o\n2\xF7", 4);
+    read_seq(sv[0]);
+    bad += expect("a text split over two events", got_picture(sv[1]) && memcmp(whole, picture, sizeof whole) == 0);
+
+    char big[400];
+    memset(big, 'x', sizeof big);
+    memcpy(big, "\xF0\x7DM32\x03\x7F", 7);
+    big[399] = (char)0xF7;
+    queue_sysex(big, sizeof big);
+    queue_sysex("\xF0\x7E\x7F\x06\x01\xF7", 6);
+    SYSEX("\x03");
+    read_seq(sv[0]);
+    bad += expect("too long, foreign and empty messages are ignored", nothing_left(sv[1]));
+
+    sent[0] = 0;
+    SYSEX("\x02");
+    read_seq(sv[0]);
+    bad += expect("given back", got(sv[1], give, 3, 3) && nothing_left(sv[1]) && strcmp(sent, "cc29=0 ") == 0);
+
+    SYSEX("\x01");
+    read_seq(-1);
+    sent[0] = 0;
+    pid_t unplug = fork();
+    if (unplug == 0) { close(sv[0]); usleep(150000); shutdown(sv[1], SHUT_RDWR); _exit(0); }
+    for (int i = 0; i < LED_COUNT; i++) led_value[i] = -1;
+    use_keyboard(sv[0]);
+    bad += expect("taken over again after a replug", got(sv[1], take, 3, 3) && got_picture(sv[1]) &&
+                  strcmp(sent, "cc29=127 cc29=0 ") == 0 && taken_fd == -1);
+
+    close(sv[0]);
+    close(sv[1]);
+
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) != 0) return 1;
+    pid_t child = fork();
+    if (child == 0) { signal(SIGTERM, on_stop); taken_fd = sv[0]; raise(SIGTERM); _exit(1); }
+    int status = 1;
+    waitpid(child, &status, 0);
+    bad += expect("given back when stopped", status == 0 && got(sv[1], give, 3, 3));
+    close(sv[0]);
+    close(sv[1]);
+    return bad;
+}
+
+// helper/test.sh draw BAR TITLE VALUE: print the picture instead of testing.
+static void print_picture(void) {
+    for (int y = 0; y < SCREEN_HEIGHT; y++) {
+        for (int x = 0; x < SCREEN_WIDTH; x++) putchar(picture[y / 8 * SCREEN_WIDTH + x] >> (y % 8) & 1 ? '#' : '.');
+        putchar('\n');
+    }
+}
+
+int main(int argc, char **argv) {
     int bad = 0;
+    if (argc == 5 && strcmp(argv[1], "draw") == 0) {
+        draw_screen(picture, argv[3], argv[4], atoi(argv[2]));
+        print_picture();
+        return 0;
+    }
     bad += check("first press after connecting", (Report[]){{9, 3}, {-1, 3}}, 2, "+9 -9 ");
     bad += check("unplugged with Shift held", (Report[]){{-1, 0}, {0, 0}}, 2, "+0 -0 ");
     bad += check("released before unplugging", (Report[]){{-1, 0}, {0, 0}, {-1, 0}}, 3, "+0 -0 ");
     bad += check("encoder starts anywhere without a turn", (Report[]){{-1, 7}, {-1, 7}}, 2, "");
     bad += check("encoder turns both ways and wraps", (Report[]){{-1, 15}, {-1, 0}, {-1, 15}}, 3, "cc20=1 cc20=127 ");
+    bad += check_screen_and_knobs();
     printf(bad ? "%d failed\n" : "all passed\n", bad);
     return bad != 0;
 }

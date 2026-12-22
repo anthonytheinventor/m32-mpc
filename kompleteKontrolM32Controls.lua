@@ -5,7 +5,10 @@
 -- a script cannot read, so m32helper turns them into MIDI on a port called "M32 Controls":
 --   note N   the M32's control flag N went on (note on) or off (note off)
 --   CC 20    the encoder turned: 1-63 = counts one way, 65-127 = counts the other way
+--   CC 21-28 the same for knobs 1-8, once the helper has taken over the knobs and screen (CC 29)
 -- and sets the button lights from CCs sent back on the same port (CC = light 0-20, value 0/4/7).
+-- Knob turns, knob touches and page buttons go on to kompleteKontrolM32.lua, which sends its text
+-- for the M32's screen back through SendToHelper.
 --
 -- Turn and push act as the MPC's data wheel; pushing the encoder left, right, up or down moves
 -- the cursor. Most buttons act as the matching MPC button, so Shift combinations work as on the
@@ -22,6 +25,10 @@ local helperPortIndex = 0;                         -- Port ordering must match o
 
 local channel = 0;
 local encoderCC = 20;
+local firstKnobCC = 21;         -- knobs 1-8, while the helper has the knobs and screen
+local lastKnobCC = 28;
+local takenOverCC = 29;         -- 127 when the helper takes them over, 0 when it gives them back
+local helperId = "\x7DM32";      -- starts every sysex message for the helper
 local countsPerStep = 1;        -- encoder counts per data wheel step (checked: one click = one count)
 local encoderDirection = 1;
 
@@ -52,18 +59,21 @@ local ideasNote = 5;            -- Ideas: Clip Launch (the clip matrix) and back
 local clipLaunchMode = "Clip Matrix";
 
 -- Page - and Page + (14, 15) switch the knob pages on the keyboard. With Shift held they also
--- mute and solo the current track. The keyboard runs their lights.
+-- mute and solo the current track. The keyboard runs their lights, except while the helper has the
+-- knobs: then kompleteKontrolM32.lua switches the pages, and each light shows there is a page that way.
 local muteNote = 14;
 local soloNote = 15;
 local shiftNote = 0;
 
+local firstKnobNote = 25;       -- a finger on knobs 1-8
+local lastKnobNote = 32;
+
 -- Preset up and down: step through the current plugin track's presets.
 local presetNotes = { [12] = 1, [13] = -1 };
 
--- Never shown: Page - and + alone (14, 15, see above), Octave down and up (19, 20) change the keyboard itself, and knob touch (25-32)
--- and the pedal (34-36) change all the time.
-local quietNotes = { [19] = true, [20] = true, [25] = true, [26] = true, [27] = true, [28] = true, [29] = true, [30] = true,
-                     [31] = true, [32] = true, [34] = true, [35] = true, [36] = true };
+-- Never shown: Page - and + alone (14, 15, see above) and knob touch (25-32). Octave down and up (19, 20) change the
+-- keyboard itself, and the pedal (34-36) changes all the time.
+local quietNotes = { [19] = true, [20] = true, [34] = true, [35] = true, [36] = true };
 
 local firstNote = 0;
 local lastNote = 39;
@@ -85,6 +95,7 @@ local playing = false;
 local recordState = 0;
 local arpOn = false;
 local modeBeforeClipLaunch = nil; -- the mode Ideas returns to
+local knobsTakenOver = false;     -- the helper has the knobs and screen
 
 ----------------------------------------- FUNCTIONS -------------------------------------------
 
@@ -96,6 +107,7 @@ local function resetState()
     recordState = 0;
     arpOn = false;
     modeBeforeClipLaunch = nil;
+    knobsTakenOver = false;
 end
 
 local function setLight(light, level)
@@ -178,11 +190,27 @@ local function updateIdeasLight(mode)
     setLight(ideasNote, lightFor(mode == clipLaunchMode));
 end
 
-local function handleEncoder(value)
-    local counts = value;
-    if value >= 64 then
-        counts = value - 128;
+local function updatePageLights(page, pages)
+    setLight(muteNote, page > 1 and lightDim or lightOff);
+    setLight(soloNote, page < pages and lightDim or lightOff);
+end
+
+local function handleTakenOver(on)
+    knobsTakenOver = on;
+    if kompleteKontrolM32 ~= nil and kompleteKontrolM32.SetTakenOver ~= nil then
+        local page, pages = kompleteKontrolM32.SetTakenOver(on);
+        if on then
+            updatePageLights(page, pages);
+        end
     end
+end
+
+-- The helper sends turns as 1-63 for that many counts one way and 65-127 for the other way.
+local function countsFrom(value)
+    return value >= 64 and value - 128 or value;
+end
+
+local function handleEncoder(counts)
     encoderRemainder = encoderRemainder + counts * encoderDirection;
 
     local steps = encoderRemainder // countsPerStep;
@@ -225,6 +253,13 @@ local function releaseButton(note)
     end
 end
 
+--------------------- Called from kompleteKontrolM32 -------------------
+
+-- Send the helper a command (see m32helper.c). Without a helper the message goes nowhere.
+function kompleteKontrolM32Controls.SendToHelper(command)
+    kompleteKontrolM32Controls.midiOut.SendMIDISysex(helperId .. command, helperPortIndex);
+end
+
 --------------------------- REQUIRED FUNCTIONS -------------------------
 ---------------------------- Called from MPC ---------------------------
 
@@ -259,6 +294,15 @@ function kompleteKontrolM32Controls.HandleMIDINoteOn(channel, note, velocity)
     if note == muteNote or note == soloNote then
         if heldButtons[shiftNote] ~= nil then
             toggleTrack(note == muteNote and "Mute" or "Solo");
+        elseif knobsTakenOver then
+            updatePageLights(kompleteKontrolM32.PageStepped(note == muteNote and -1 or 1));
+        end
+        return;
+    end
+
+    if note >= firstKnobNote and note <= lastKnobNote then
+        if knobsTakenOver then
+            kompleteKontrolM32.KnobTouched(note - firstKnobNote, true);
         end
         return;
     end
@@ -282,6 +326,10 @@ function kompleteKontrolM32Controls.HandleMIDINoteOff(channel, note, velocity)
         releasePush();
     elseif presetNotes[note] ~= nil then
         setLight(note, lightDim);
+    elseif note >= firstKnobNote and note <= lastKnobNote then
+        if knobsTakenOver then
+            kompleteKontrolM32.KnobTouched(note - firstKnobNote, false);
+        end
     else
         releaseButton(note);
     end
@@ -289,7 +337,11 @@ end
 
 function kompleteKontrolM32Controls.HandleMIDICC(channel, cc, value)
     if cc == encoderCC then
-        handleEncoder(value);
+        handleEncoder(countsFrom(value));
+    elseif cc == takenOverCC then
+        handleTakenOver(value > 0);
+    elseif knobsTakenOver and cc >= firstKnobCC and cc <= lastKnobCC then
+        kompleteKontrolM32.KnobTurned(cc - firstKnobCC, countsFrom(value));
     end
 end
 
@@ -305,7 +357,9 @@ end
 function kompleteKontrolM32Controls.OnLoad()
     resetState();
 
-    kompleteKontrolM32Controls.mappings.script.AddCCToScript(channel, encoderCC);
+    for cc = encoderCC, takenOverCC do
+        kompleteKontrolM32Controls.mappings.script.AddCCToScript(channel, cc);
+    end
     for note = firstNote, lastNote do
         kompleteKontrolM32Controls.mappings.script.AddNoteToScript(channel, note);
     end
@@ -332,6 +386,10 @@ function kompleteKontrolM32Controls.OnLoad()
     kompleteKontrolM32Controls.timer.Start(statePollMs);
 
     mpc.ui.ShowTUIFeedback("M32 buttons and encoder connected");
+
+    if kompleteKontrolM32 ~= nil and kompleteKontrolM32.HelperConnected ~= nil then
+        kompleteKontrolM32.HelperConnected();
+    end
 end
 
 function kompleteKontrolM32Controls.OnUnload()
@@ -362,5 +420,7 @@ function kompleteKontrolM32Controls.OnUnload()
     for note = firstNote, lastNote do
         kompleteKontrolM32Controls.mappings.script.RemoveNoteToScript(channel, note);
     end
-    kompleteKontrolM32Controls.mappings.script.RemoveCCToScript(channel, encoderCC);
+    for cc = encoderCC, takenOverCC do
+        kompleteKontrolM32Controls.mappings.script.RemoveCCToScript(channel, cc);
+    end
 end

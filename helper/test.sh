@@ -4,6 +4,6 @@ set -e
 cd "$(dirname "$0")"
 out="$(mktemp)"
 gcc -O1 -Wall -Wextra -Wno-unused-function -fsanitize=address,undefined -o "$out" test_helper.c -lasound
-code=0; "$out" 2>/dev/null || code=$?
+code=0; "$out" "$@" 2>/dev/null || code=$?
 rm -f "$out"
 exit $code
