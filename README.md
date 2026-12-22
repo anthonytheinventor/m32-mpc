@@ -7,7 +7,7 @@ Use a Native Instruments Komplete Kontrol M32 as a full controller for a standal
 The M32's keys, strips, and pedal already play MPC tracks over USB. This project adds everything else:
 
 - **Knobs** drive all 16 Q-Links, an 8-track mixer, and a page of track and sequencer controls. They turn endlessly.
-- **The screen** shows the name, value, and level of the knob you touch or turn.
+- **The screen** shows the knob you touch, what a button just did, and otherwise the current track and tempo.
 - **The 4-D encoder** works as the MPC's data wheel and cursor keys.
 - **The buttons** run transport, undo, tap tempo, mute, solo, and mode changes.
 - **The button lights** follow the MPC: Play, Rec, Loop, Metro, Arp, and Ideas show their current state.
@@ -93,11 +93,17 @@ Every knob moves its target from the target's current value, so nothing jumps wh
 
 ### Screen
 
-Touch or turn a knob, and the M32's screen shows what it controls:
+The M32's screen follows what you do:
 
-![Four M32 screens: the Q-Link page, the tempo, a track's volume, and the current track](docs/m32-screen.png)
+![Four M32 screens: the current track with the tempo and knob page, a track's volume, the Loop button, and the screen saver](docs/m32-screen.png)
 
-Three seconds after you let go, the screen returns to the name of the current knob page.
+- **At rest**, it shows the current track, with the tempo and the knob page above it.
+- **Touch or turn a knob**, and it shows the knob's name, value, and level until three seconds after you let go.
+- **Press Loop, Metro, Arp, Tempo, or a preset button**, or mute or solo a track, and it shows the result for two seconds.
+- **Switch pages**, and it shows the page's name.
+- **After three minutes without use**, a field of stars flies past. Touch a knob or press a button to return.
+
+To change how long the screen saver waits, edit `screenSaverMinutes` in `kompleteKontrolM32.lua` and reload the scripts. Set it to `0` to turn the screen saver off.
 
 ### Using the keyboard's own knobs and screen
 
@@ -165,6 +171,7 @@ The M32 talks over USB in two ways. Its MIDI port carries the keys, strips, peda
 | `kompleteKontrolM32Controls.ini` / `.lua` | Controller script for the helper's port. Handles the encoder, the buttons, and the lights, and passes knob turns on to the main script. |
 | `helper/m32helper.c` | Reads the M32's HID reports and sends them as MIDI on an ALSA port named **M32 Controls**. Sets button lights and draws on the screen from the messages the scripts send back. |
 | `helper/m32screen.h` | The font and layout for the 128×32 screen. |
+| `helper/m32saver.h` | The screen saver. |
 | `helper/m32launch.c` | A tiny shared library. The main script loads it with `package.loadlib` from its own folder, and its constructor gives the helper execute permission and starts it as a separate process. |
 
 Each piece of native code comes in two builds: `libm32launch.so` and `m32helper` for Gen 1 MPCs (32-bit ARM), and `libm32launch64.so` and `m32helper64` for Gen 2 MPCs (64-bit ARM). The script tries the Gen 1 launcher first and then the Gen 2 one, and the MPC loads whichever matches it.

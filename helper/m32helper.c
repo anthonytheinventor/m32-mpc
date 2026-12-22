@@ -19,6 +19,8 @@
 //                   when the keyboard is plugged back in. The helper sets the octave lights itself.
 //   F0 7D 4D 33 32 01 F7               take over the screen and knobs, now and after each replug
 //   F0 7D 4D 33 32 02 F7               give them back to the keyboard
+//   F0 7D 4D 33 32 04 minutes F7       run the screen saver after that many minutes without use, or
+//                                      never for 127
 //   F0 7D 4D 33 32 03 bar text F7      show text: a title, a line feed and a value. bar is 1-101
 //                                      for a level of 0-100 %, or 127 for none.
 //
@@ -43,6 +45,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "m32saver.h"
 #include "m32screen.h"
 
 #define PORT_NAME "M32 Controls"
@@ -84,6 +87,11 @@ static int want_takeover;            /* the script asked for the screen and knob
 static volatile sig_atomic_t taken_fd = -1;   /* the keyboard whose screen and knobs the helper has */
 static unsigned char picture[SCREEN_BYTES];
 static int picture_changed;
+
+static int saver_after_ms;           /* 0 = no screen saver */
+static int saver_running;
+static unsigned saver_frame;
+static long long last_use_ms, next_frame_ms;
 
 static unsigned char sysex[256];     /* message being received */
 static unsigned sysex_length;
@@ -206,20 +214,60 @@ static void write_led(int fd, int led, int value) {
 static const unsigned char take_report[] = {ROUTING_REPORT_ID, 0x03, 0x04};
 static const unsigned char give_report[] = {ROUTING_REPORT_ID, 0x07, 0x00};
 
-static void send_picture(void) {
+static long long now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
+}
+
+static void send_frame(const unsigned char *frame) {
     if (taken_fd < 0) return;
     for (int band = 0; band < 4; band += 2) {
         // Left edge, first band, width and number of bands, 16 bits each. A 0 bit is a lit pixel.
         unsigned char report[SCREEN_REPORT_SIZE] = {SCREEN_REPORT_ID, 0, 0, (unsigned char)band, 0,
                                                     SCREEN_WIDTH, 0, 2, 0};
         for (int i = 0; i < SCREEN_BYTES / 2; i++)
-            report[9 + i] = (unsigned char)~picture[band * SCREEN_WIDTH + i];
+            report[9 + i] = (unsigned char)~frame[band * SCREEN_WIDTH + i];
         if (write(taken_fd, report, sizeof report) != (ssize_t)sizeof report) {
             logf_("screen: write failed: %s", strerror(errno));
             return;
         }
     }
+}
+
+// Show the script's text, in place of the screen saver if it is running.
+static void send_picture(void) {
+    if (taken_fd < 0) return;
+    last_use_ms = now_ms();
+    saver_running = 0;
     picture_changed = 0;
+    send_frame(picture);
+}
+
+// The keyboard was used: put off the screen saver, or end it.
+static void keyboard_used(void) {
+    if (saver_running) send_picture();
+    last_use_ms = now_ms();
+}
+
+// Start the screen saver or draw its next frame when that is due. Returns the milliseconds until
+// there is something to do again, or -1 for never.
+static int run_saver(void) {
+    if (taken_fd < 0 || saver_after_ms == 0) return -1;
+    long long now = now_ms();
+    if (!saver_running) {
+        if (now - last_use_ms < saver_after_ms) return (int)(last_use_ms + saver_after_ms - now);
+        saver_running = 1;
+        next_frame_ms = now;
+    }
+    if (now >= next_frame_ms) {
+        unsigned char frame[SCREEN_BYTES];
+        draw_saver(frame, saver_frame++);
+        send_frame(frame);
+        next_frame_ms = now + SAVER_FRAME_MS;
+    }
+    now = now_ms();
+    return next_frame_ms > now ? (int)(next_frame_ms - now) : 0;
 }
 
 static void take_over(int fd) {
@@ -266,6 +314,10 @@ static void handle_sysex(int fd) {
         if (value) *value++ = 0;
         draw_screen(picture, title, value ? value : "", bar >= 1 && bar <= 101 ? bar - 1 : NO_BAR);
         picture_changed = 1;
+    } else if (command == 4 && sysex_length > sizeof id + 2) {
+        int minutes = sysex[sizeof id + 1];
+        saver_after_ms = minutes >= 1 && minutes < 127 ? minutes * 60000 : 0;
+        if (saver_running) send_picture();
     }
 }
 
@@ -350,6 +402,8 @@ static int read_hid(int fd, unsigned char *flags, int *encoder, int *knobs, int 
     }
     if (r <= ENCODER_BYTE || buf[0] != REPORT_ID) return 0;
 
+    keyboard_used();
+
     int enc = buf[ENCODER_BYTE] & 0x0F, position[KNOB_COUNT];
     for (int k = 0; k < KNOB_COUNT; k++)
         position[k] = buf[KNOB_BYTE + 2 * k] | buf[KNOB_BYTE + 2 * k + 1] << 8;
@@ -399,9 +453,10 @@ static void run(int fd, unsigned char *flags) {
         int seq_first = n;
         n += snd_seq_poll_descriptors(seq, pfd + n, (unsigned)nseq, POLLIN);
 
-        int ready = poll(pfd, (nfds_t)n, fd >= 0 ? -1 : 1000);
+        int ready = poll(pfd, (nfds_t)n, fd >= 0 ? run_saver() : 1000);
         if (ready < 0 && errno != EINTR) return;
-        if (ready == 0) return;  // no keyboard: time to look for it again
+        if (ready == 0 && fd < 0) return;  // time to look for the keyboard again
+        if (ready <= 0) continue;
 
         for (int i = seq_first; i < n; i++)
             if (pfd[i].revents & POLLIN) { read_seq(fd); break; }

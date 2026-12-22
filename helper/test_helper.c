@@ -173,6 +173,71 @@ static int check_screen_and_knobs(void) {
     return bad;
 }
 
+// A connected keyboard left alone, then used: text, screen saver frames, and the text again.
+static int check_screen_saver(void) {
+    int sv[2], bad = 0;
+    unsigned char seen[SCREEN_BYTES], buf[300];
+    const unsigned char take[] = {0xA0, 0x03, 0x04};
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) != 0) return 1;
+    for (int i = 0; i < LED_COUNT; i++) led_value[i] = -1;
+    sent[0] = 0;
+    SYSEX("\x03\x7F" "Bass\n128 bpm");
+    SYSEX("\x04\x03");
+    want_takeover = 1;
+    read_seq(-1);
+    bad += expect("saver set to 3 minutes", saver_after_ms == 180000);
+    SYSEX("\x04\x7F");
+    read_seq(-1);
+    bad += expect("saver off", saver_after_ms == 0);
+
+    saver_after_ms = 200;
+    pid_t user = fork();
+    if (user == 0) {
+        unsigned char report[32] = {REPORT_ID};
+        close(sv[0]);
+        usleep(620000);
+        if (write(sv[1], report, sizeof report) < 0) _exit(1);
+        usleep(100000);
+        shutdown(sv[1], SHUT_RDWR);
+        _exit(0);
+    }
+    use_keyboard(sv[0]);
+    bad += expect("text before the saver", got(sv[1], take, 3, 3) && got_picture(sv[1]));
+    int frames = 0, texts = 0, last_was_text = 0;
+    while (recv(sv[1], buf, sizeof buf, MSG_DONTWAIT) == SCREEN_REPORT_SIZE) {
+        for (int i = 0; i < 256; i++) seen[buf[3] * 128 + i] = (unsigned char)~buf[9 + i];
+        if (buf[3] == 0) continue;
+        last_was_text = memcmp(seen, picture, sizeof seen) == 0;
+        if (last_was_text) texts++; else frames++;
+    }
+    printf("      %d saver frames in 0.42 s, then %d text\n", frames, texts);
+    bad += expect("saver frames at their pace, then the text once", frames >= 4 && frames <= 6 && texts == 1 && last_was_text);
+    saver_after_ms = 0;
+    close(sv[0]);
+    close(sv[1]);
+    return bad;
+}
+
+// Over half an hour of the screen saver, every pixel is lit at some time and none is lit for a minute.
+static int check_saver_pixels(void) {
+    const unsigned frames = 1800000 / SAVER_FRAME_MS, minute = 60000 / SAVER_FRAME_MS;
+    static unsigned lit[SCREEN_BYTES * 8], run[SCREEN_BYTES * 8];
+    unsigned char frame[SCREEN_BYTES];
+    unsigned longest = 0, never = 0;
+    for (unsigned i = 0; i < frames; i++) {
+        draw_saver(frame, i);
+        for (unsigned p = 0; p < SCREEN_BYTES * 8; p++) {
+            unsigned on = frame[p / 8] >> (p % 8) & 1;
+            lit[p] += on;
+            run[p] = on ? run[p] + 1 : 0;
+            if (run[p] > longest) longest = run[p];
+        }
+    }
+    for (unsigned p = 0; p < SCREEN_BYTES * 8; p++) never += lit[p] == 0;
+    printf("      %u pixels never lit, at most %u s at once\n", never, longest * SAVER_FRAME_MS / 1000);
+    return expect("the saver lights every pixel and leaves none on", never == 0 && longest < minute);
+}
+
 // Report an octave with some buttons held, and read back the two lights: O off, D dim, B bright.
 static const char *octave_lights(int *sv, int *shown, int octave, unsigned held) {
     static char lights[8];
@@ -233,6 +298,8 @@ int main(int argc, char **argv) {
     bad += check("encoder turns both ways and wraps", (Report[]){{-1, 15}, {-1, 0}, {-1, 15}}, 3, "cc20=1 cc20=127 ");
     bad += check_screen_and_knobs();
     bad += check_octave_lights();
+    bad += check_screen_saver();
+    bad += check_saver_pixels();
     printf(bad ? "%d failed\n" : "all passed\n", bad);
     return bad != 0;
 }

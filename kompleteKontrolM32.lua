@@ -24,7 +24,8 @@
 --
 -- The helper can also take over the M32's knobs and screen, and this script asks it to. The knobs
 -- then have no end stops, whatever their setting, and arrive through KnobTurned instead of as CCs.
--- The screen shows the name and value of the knob in use, and this script keeps track of the page.
+-- The screen shows the name and value of the knob in use, what a button just did, or otherwise the
+-- current track and the tempo. This script keeps track of the knob page.
 -----------------------------------------------------------------------------------------------
 
 ----------------------------------------- CONSTANTS -------------------------------------------
@@ -49,7 +50,7 @@ local qlinkPages = {
 -- First CC of each knob page. Each page has 8 knobs.
 local pageFirstCCs = { 14, 22, 102, 110 };
 
--- What the M32's screen shows for each page while no knob is in use.
+-- What the M32's screen shows for a moment when you switch to each page.
 local pageScreens = {
     { "Page 1: Q-Link banks", "1 and 2" },
     { "Page 2: Q-Link banks", "3 and 4" },
@@ -89,10 +90,15 @@ local qlinkRanges = {
 local useScreen = true;                    -- false leaves the knobs and screen to the keyboard
 local endless = "endless";                 -- stands for the previous position of such a knob
 local clicksPerItem = 6;                   -- clicks to the next track, preset or bar
-local screenHoldMs = 3000;                 -- the last knob stays on the screen this long
+local knobHoldMs = 3000;                   -- the last knob stays on the screen this long
+local messageHoldMs = 2000;                -- the same for a page name or a button's message
 local screenColumns = 21;                  -- characters in a line of small text
 
-local timerMs = 40;
+-- The screen saver starts after this many minutes without use; 0 turns it off.
+local screenSaverMinutes = 3;
+
+local timerMs = 40;                        -- while a value or the screen has to keep up
+local idleTimerMs = 250;                   -- while the screen shows the track and tempo
 
 local settleMs = 300;                      -- the MPC has applied a knob's last value after this
 
@@ -128,7 +134,7 @@ local knobsAreRelative = false;            -- what the knobs were last seen send
 local mixerBase = 0;                       -- first track index of the Mixer page
 local followed = {};                       -- cc -> the value a knob has reached (see catchUp)
 local settleFrom = nil;                    -- when a knob last moved a value, until it has settled
-local timerRunning = false;
+local timerInterval = nil;                 -- of the running timer, or nil
 
 local loaded = false;
 local takenOver = false;                   -- the helper has the knobs and screen
@@ -136,8 +142,7 @@ local currentPage = 1;                     -- knob page, 1-4, while taken over
 local touched = {};                        -- knob (0-7) -> true while a finger is on it
 local clicksLeft = {};                     -- cc -> clicks not yet turned into a track, preset or bar
 local barsMoved = 0;                       -- bars the Bar knob has moved since it was touched
-local shownCC = nil;                       -- the knob on the screen, or nil for the page
-local shownFrom = 0;                       -- when it was last touched or turned
+local shown = nil;                         -- what is on the screen for now: read, holdMs, from, cc; nil = idle
 local screenText = nil;                    -- what the screen shows
 
 ----------------------------------------- FUNCTIONS -------------------------------------------
@@ -148,13 +153,13 @@ local function resetState()
     followed = {};
     mixerBase = 0;
     settleFrom = nil;
-    timerRunning = false;
+    timerInterval = nil;
     takenOver = false;
     currentPage = 1;
     touched = {};
     clicksLeft = {};
     barsMoved = 0;
-    shownCC = nil;
+    shown = nil;
     screenText = nil;
 end
 
@@ -164,10 +169,14 @@ local function msSince(time)
 end
 
 -- Starting a running timer would delay its next tick, so a fast turn would hold it back.
-local function startTimer()
-    if not timerRunning then
-        timerRunning = true;
-        kompleteKontrolM32.timer.Start(timerMs);
+local function runTimer(interval)
+    if timerInterval ~= interval then
+        timerInterval = interval;
+        if interval ~= nil then
+            kompleteKontrolM32.timer.Start(interval);
+        else
+            kompleteKontrolM32.timer.Stop();
+        end
     end
 end
 
@@ -245,7 +254,7 @@ local function setReached(cc, value, get, set)
     followed[cc] = { value = value, get = get };
     set(value);
     settleFrom = kompleteKontrolM32.timer.Now();
-    startTimer();
+    runTimer(timerMs);
 end
 
 -- Move a value with an Absolute knob, without a jump. The value covers its remaining range while
@@ -544,30 +553,53 @@ local function drawScreen(title, value, level)
     end
 end
 
-local function showPage()
-    shownCC = nil;
-    drawScreen(pageScreens[currentPage][1], pageScreens[currentPage][2], nil);
+-- The current track, with the tempo and the knob page above it.
+local function drawIdle()
+    if mpc.tracks.normalTracks.Count.value == 0 then
+        drawScreen("", "", nil);                   -- no project yet
+        return;
+    end
+    local tempo = string.format("%.1f BPM", mpc.sequencer.GetBPM());
+    local page = "Page " .. currentPage;
+    drawScreen(tempo .. string.rep(" ", screenColumns - #tempo - #page) .. page,
+               mpc.tracks.currentTrack.Name.value, nil);
 end
 
--- Show a knob that was touched or turned. The MPC applies a turn a moment later, so HandleTimer
--- keeps the value up to date for as long as the knob is on the screen.
+-- Show something for a while. read returns its title, value and level. The MPC applies a change a
+-- moment after it is made, so HandleTimer reads again for as long as this is on the screen.
+local function showFor(holdMs, read, cc)
+    shown = { read = read, holdMs = holdMs, cc = cc, from = kompleteKontrolM32.timer.Now() };
+    drawScreen(read());
+    runTimer(timerMs);
+end
+
+local function showPage()
+    local page = pageScreens[currentPage];
+    showFor(messageHoldMs, function() return page[1], page[2], nil; end);
+end
+
+local function isShown(cc)
+    return shown ~= nil and shown.cc == cc;
+end
+
 local function showKnob(cc)
     if not takenOver then
         return;
     end
-    if shownCC ~= cc then
-        shownCC = cc;
+    if not isShown(cc) then
         barsMoved = 0;
     end
-    shownFrom = kompleteKontrolM32.timer.Now();
-    drawScreen(describe(cc));
-    startTimer();
+    showFor(knobHoldMs, function() return describe(cc); end, cc);
 end
 
 -- Ask the helper to take over the knobs and screen, or to give them back.
 local function askForKnobs(on)
     if useScreen and kompleteKontrolM32Controls ~= nil and kompleteKontrolM32Controls.SendToHelper ~= nil then
         kompleteKontrolM32Controls.SendToHelper(on and "\1" or "\2");
+        if on then
+            local minutes = screenSaverMinutes > 0 and math.min(math.ceil(screenSaverMinutes), 126) or 127;
+            kompleteKontrolM32Controls.SendToHelper("\4" .. string.char(minutes));
+        end
     end
 end
 
@@ -628,7 +660,7 @@ function kompleteKontrolM32.SetTakenOver(on)
     if on then
         showPage();
     else
-        shownCC = nil;
+        shown = nil;
     end
     return currentPage, #pageFirstCCs;
 end
@@ -636,7 +668,7 @@ end
 -- A knob (0-7) turned by a number of clicks.
 function kompleteKontrolM32.KnobTurned(knob, clicks)
     local cc = pageFirstCCs[currentPage] + knob;
-    if shownCC ~= cc then
+    if not isShown(cc) then
         showKnob(cc);                              -- first, since it starts the count of bars
     end
     if cc == trackCC or cc == presetCC or cc == barCC then
@@ -665,9 +697,19 @@ function kompleteKontrolM32.KnobTouched(knob, on)
         barsMoved = 0;
         clicksLeft = {};
         showKnob(pageFirstCCs[currentPage] + knob);
-    else
-        shownFrom = kompleteKontrolM32.timer.Now();
+    elseif shown ~= nil and shown.cc ~= nil then
+        shown.from = kompleteKontrolM32.timer.Now();
     end
+end
+
+-- Show what a button did on the M32's screen. value is a text, or a function that returns one that
+-- may still change. Returns false when the screen is not in use.
+function kompleteKontrolM32.ShowMessage(title, value)
+    if takenOver then
+        local read = type(value) == "function" and value or function() return value; end;
+        showFor(messageHoldMs, function() return title, read(), nil; end);
+    end
+    return takenOver;
 end
 
 -- A page button went down: -1 = the page before, 1 = the page after. Returns the knob page.
@@ -720,17 +762,15 @@ end
 
 function kompleteKontrolM32.HandleTimer()
     settleValues();
-    if shownCC ~= nil then
-        if next(touched) == nil and msSince(shownFrom) >= screenHoldMs then
-            showPage();
-        else
-            drawScreen(describe(shownCC));
-        end
+    if shown ~= nil and msSince(shown.from) >= shown.holdMs and (shown.cc == nil or next(touched) == nil) then
+        shown = nil;
     end
-    if settleFrom == nil and shownCC == nil then
-        timerRunning = false;
-        kompleteKontrolM32.timer.Stop();
+    if shown ~= nil then
+        drawScreen(shown.read());
+    elseif takenOver then
+        drawIdle();
     end
+    runTimer((settleFrom ~= nil or shown ~= nil) and timerMs or takenOver and idleTimerMs or nil);
 end
 
 function kompleteKontrolM32.OnLoad()
@@ -752,6 +792,7 @@ function kompleteKontrolM32.OnUnload()
     loaded = false;
     askForKnobs(false);
     kompleteKontrolM32.timer.Stop();
+    timerInterval = nil;
 
     for cc = scriptFirstCC, scriptLastCC do
         kompleteKontrolM32.mappings.script.RemoveCCToScript(knobChannel, cc);

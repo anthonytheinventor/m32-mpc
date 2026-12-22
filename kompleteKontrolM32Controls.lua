@@ -7,8 +7,8 @@
 --   CC 20    the encoder turned: 1-63 = counts one way, 65-127 = counts the other way
 --   CC 21-28 the same for knobs 1-8, once the helper has taken over the knobs and screen (CC 29)
 -- and sets the button lights from CCs sent back on the same port (CC = light 0-20, value 0/4/7).
--- Knob turns, knob touches and page buttons go on to kompleteKontrolM32.lua, which sends its text
--- for the M32's screen back through SendToHelper.
+-- Knob turns, knob touches, page buttons and messages go on to kompleteKontrolM32.lua, which sends
+-- its text for the M32's screen back through SendToHelper.
 --
 -- Turn and push act as the MPC's data wheel; pushing the encoder left, right, up or down moves
 -- the cursor. Most buttons act as the matching MPC button, so Shift combinations work as on the
@@ -114,6 +114,24 @@ local function setLight(light, level)
     kompleteKontrolM32Controls.midiOut.SendMIDICC(channel, light, level, helperPortIndex);
 end
 
+-- Show what a button did, on the M32's screen when it is in use. value is a text or a function that
+-- returns one. Returns false when the screen is not in use.
+local function showOnM32(title, value)
+    return kompleteKontrolM32 ~= nil and kompleteKontrolM32.ShowMessage ~= nil and
+           kompleteKontrolM32.ShowMessage(title, value);
+end
+
+-- The same, but on the MPC when the M32's screen is not in use.
+local function showMessage(title, value)
+    if not showOnM32(title, value) then
+        mpc.ui.ShowTUIFeedback(title, type(value) == "function" and value() or value);
+    end
+end
+
+local function onOff(on)
+    return on and "On" or "Off";
+end
+
 local function lightFor(on)
     return on and lightBright or lightDim;
 end
@@ -178,12 +196,13 @@ end
 local function toggleTrack(what)
     local track = currentNormalTrack();
     if track == nil then
-        mpc.ui.ShowTUIFeedback(what, "select a normal track");
+        showMessage(what, "select a normal track");
         return;
     end
     local property = track[what];
-    property.value = not property.value;
-    mpc.ui.ShowTUIFeedback(track.Name.value, what .. (property.value and " on" or " off"));
+    local on = not property.value;
+    property.value = on;
+    showMessage(track.Name.value, what .. (on and " on" or " off"));
 end
 
 local function updateIdeasLight(mode)
@@ -233,7 +252,7 @@ end
 local function stepPreset(direction)
     local current = mpc.tracks.currentTrack;
     if current.Type.value ~= "Plugin" then
-        mpc.ui.ShowTUIFeedback("Preset", "not a plugin track");
+        showMessage("Preset", "not a plugin track");
         return;
     end
     if direction > 0 then
@@ -241,7 +260,7 @@ local function stepPreset(direction)
     else
         current.PrevPluginPreset();
     end
-    mpc.ui.ShowTUIFeedback(current.Name.value, current.PluginPresetName.value);
+    showMessage(current.Name.value, function() return current.PluginPresetName.value; end);
 end
 
 local function releaseButton(note)
@@ -281,6 +300,9 @@ function kompleteKontrolM32Controls.HandleMIDINoteOn(channel, note, velocity)
         heldButtons[note] = button;
         mpc.controlSurface[button].Hold();
         updateButtonLight(note);
+        if button == "tapTempo" then
+            showOnM32("Tempo", function() return string.format("%.1f BPM", mpc.sequencer.GetBPM()); end);
+        end
         return;
     end
 
@@ -308,14 +330,20 @@ function kompleteKontrolM32Controls.HandleMIDINoteOn(channel, note, velocity)
     end
 
     if note == loopNote then
-        mpc.sequencer.Loop.value = not mpc.sequencer.Loop.value;
+        local on = not mpc.sequencer.Loop.value;
+        mpc.sequencer.Loop.value = on;
+        showOnM32("Loop", onOff(on));
     elseif note == metroNote then
-        mpc.sequencer.MetronomeEnabled.value = not mpc.sequencer.MetronomeEnabled.value;
+        local on = not mpc.sequencer.MetronomeEnabled.value;
+        mpc.sequencer.MetronomeEnabled.value = on;
+        showOnM32("Metronome", onOff(on));
     elseif note == ideasNote then
         toggleClipLaunch();
     elseif note == arpNote then
-        mpc.sequencer.arpeggiator.SetEnabled(not mpc.sequencer.arpeggiator.GetEnabled());
+        local on = not mpc.sequencer.arpeggiator.GetEnabled();
+        mpc.sequencer.arpeggiator.SetEnabled(on);
         updateArpLight();
+        showOnM32("Arpeggiator", onOff(on));
     elseif not quietNotes[note] then
         mpc.ui.ShowTUIFeedback("M32 button " .. note);
     end
