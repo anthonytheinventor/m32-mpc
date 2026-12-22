@@ -83,7 +83,7 @@ static int got_picture(int fd) {
 static int nothing_left(int fd) { char c; return recv(fd, &c, 1, MSG_DONTWAIT) < 0; }
 
 static void send_knobs(int fd, const int *position) {
-    unsigned char buf[38] = {REPORT_ID};
+    unsigned char buf[37] = {REPORT_ID};   // without the octave
     for (int k = 0; k < KNOB_COUNT; k++) {
         buf[KNOB_BYTE + 2 * k] = (unsigned char)position[k];
         buf[KNOB_BYTE + 2 * k + 1] = (unsigned char)(position[k] >> 8);
@@ -94,10 +94,10 @@ static void send_knobs(int fd, const int *position) {
 static int check_screen_and_knobs(void) {
     const unsigned char take[] = {0xA0, 0x03, 0x04}, give[] = {0xA0, 0x07, 0x00};
     unsigned char flags[FLAG_BYTES] = {0};
-    int sv[2], bad = 0, encoder = 0, knobs[KNOB_COUNT] = {0}, start = 0, position[KNOB_COUNT] = {0};
+    int sv[2], bad = 0, encoder = 0, knobs[KNOB_COUNT] = {0}, start = 0, shown = -1, position[KNOB_COUNT] = {0};
     if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) != 0) return 1;
 #define TURN(k, value) (sent[0] = 0, position[(k) - 1] = (value), send_knobs(sv[1], position), \
-                        read_hid(sv[0], flags, &encoder, knobs, &start))
+                        read_hid(sv[0], flags, &encoder, knobs, &start, &shown))
 
     TURN(3, 984);
     TURN(3, 992);
@@ -173,6 +173,44 @@ static int check_screen_and_knobs(void) {
     return bad;
 }
 
+// Report an octave with some buttons held, and read back the two lights: O off, D dim, B bright.
+static const char *octave_lights(int *sv, int *shown, int octave, unsigned held) {
+    static char lights[8];
+    unsigned char buf[38] = {REPORT_ID}, light[LED_REPORT_SIZE + 1];
+    int n = 0;
+    for (int bit = 0; bit < FLAG_BITS; bit++)
+        if (bit < 32 && held >> bit & 1) buf[1 + bit / 8] |= (unsigned char)(1 << (bit % 8));
+    buf[OCTAVE_BYTE] = (unsigned char)(octave == 1 ? 0 : (octave - 1) * 12 - 7);
+    set_octave_lights(sv[0], buf, shown);
+    while (n < 7 && recv(sv[1], light, sizeof light, MSG_DONTWAIT) == LED_REPORT_SIZE) {
+        lights[n] = light[4] != OCTAVE_DOWN + n ? '?' : light[5] == LIGHT_OFF ? 'O' : light[5] == LIGHT_DIM ? 'D' : 'B';
+        n++;
+    }
+    lights[n] = 0;
+    return lights;
+}
+
+static int check_octave_lights(void) {
+    int sv[2], bad = 0, shown = -1;
+    const unsigned down = 1u << OCTAVE_DOWN, up = 1u << OCTAVE_UP, shift = 1u << SHIFT_FLAG;
+    const char *want[] = {"OD", "BD", "BD", "BD", "DD", "DB", "DB", "DB", "DB", "DO"};
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) != 0) return 1;
+    sent[0] = 0;
+    for (int octave = 1; octave <= 10; octave++) {
+        char name[60];
+        snprintf(name, sizeof name, "octave %d lights %s", octave, want[octave - 1]);
+        bad += expect(name, strcmp(octave_lights(sv, &shown, octave, up), want[octave - 1]) == 0);
+    }
+    bad += expect("octave lights set again on release", strcmp(octave_lights(sv, &shown, 10, 0), "DO") == 0);
+    bad += expect("octave lights quiet when nothing changed", octave_lights(sv, &shown, 10, 1u << 9)[0] == 0);
+    bad += expect("octave lights left alone during Shift", octave_lights(sv, &shown, 10, shift)[0] == 0 &&
+                  octave_lights(sv, &shown, 10, shift | down)[0] == 0);
+    bad += expect("octave lights back after Shift", strcmp(octave_lights(sv, &shown, 10, 0), "DO") == 0);
+    close(sv[0]);
+    close(sv[1]);
+    return bad;
+}
+
 // helper/test.sh draw BAR TITLE VALUE: print the picture instead of testing.
 static void print_picture(void) {
     for (int y = 0; y < SCREEN_HEIGHT; y++) {
@@ -194,6 +232,7 @@ int main(int argc, char **argv) {
     bad += check("encoder starts anywhere without a turn", (Report[]){{-1, 7}, {-1, 7}}, 2, "");
     bad += check("encoder turns both ways and wraps", (Report[]){{-1, 15}, {-1, 0}, {-1, 15}}, 3, "cc20=1 cc20=127 ");
     bad += check_screen_and_knobs();
+    bad += check_octave_lights();
     printf(bad ? "%d failed\n" : "all passed\n", bad);
     return bad != 0;
 }

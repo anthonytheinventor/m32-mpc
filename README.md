@@ -152,6 +152,8 @@ Buttons that act as an MPC button glow dim and turn bright while you hold them. 
 | Metro | The metronome is on |
 | Arp | The arpeggiator is on |
 | Ideas | Clip Launch is open |
+| Octave − | The keyboard is below its normal octave; off at the lowest octave |
+| Octave + | The keyboard is above its normal octave; off at the highest octave |
 
 ## How it works
 

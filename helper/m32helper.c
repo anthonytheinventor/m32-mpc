@@ -15,8 +15,8 @@
 // MIDI it accepts on the same port:
 //   CC N, value V   set the backlight of button N (0-20): 0 = off, 4 = dim, 7 = bright. It is sent
 //                   to the keyboard as HID output report 0x80 in its one-light form (AA AB AC N V),
-//                   so lights the keyboard runs itself (octave, page) are left alone. The last value
-//                   of each light is sent again when the keyboard is plugged back in.
+//                   so other lights are left alone. The last value of each light is sent again
+//                   when the keyboard is plugged back in. The helper sets the octave lights itself.
 //   F0 7D 4D 33 32 01 F7               take over the screen and knobs, now and after each replug
 //   F0 7D 4D 33 32 02 F7               give them back to the keyboard
 //   F0 7D 4D 33 32 03 bar text F7      show text: a title, a line feed and a value. bar is 1-101
@@ -65,6 +65,16 @@
 #define KNOB_COUNTS_PER_CLICK 8
 #define FIRST_KNOB_CC 21
 #define TAKEN_CC 29
+#define OCTAVE_BYTE 37               /* (octave - 1) * 12 - 7, or 0 at the lowest octave */
+#define LOWEST_OCTAVE 1
+#define DEFAULT_OCTAVE 5
+#define HIGHEST_OCTAVE 10
+#define SHIFT_FLAG 0
+#define OCTAVE_DOWN 19               /* flag and light */
+#define OCTAVE_UP 20
+#define LIGHT_OFF 0
+#define LIGHT_DIM 4
+#define LIGHT_BRIGHT 7
 
 static snd_seq_t *seq;
 static int port = -1;
@@ -304,11 +314,33 @@ static int knob_clicks(int was, int now) {
     return (delta + half) / KNOB_COUNTS_PER_CLICK;
 }
 
+static int flag_is_set(const unsigned char *report, int flag) {
+    return report[1 + flag / 8] >> (flag % 8) & 1;
+}
+
+// The keyboard lights Octave - below the default octave and Octave + above it. Do the same, but
+// turn a light off where its button can go no further. The keyboard sets both lights when the
+// octave changes, and Octave - shows fixed velocity while Shift is held, so set them again after
+// each. shown holds what the lights were last set for, or -1.
+static void set_octave_lights(int fd, const unsigned char *report, int *shown) {
+    if (flag_is_set(report, SHIFT_FLAG)) {
+        *shown = -1;
+        return;
+    }
+    int octave = ((signed char)report[OCTAVE_BYTE] + 7) / 12 + 1;
+    int state = octave * 4 + flag_is_set(report, OCTAVE_DOWN) * 2 + flag_is_set(report, OCTAVE_UP);
+    if (state == *shown) return;
+    *shown = state;
+    write_led(fd, OCTAVE_DOWN, octave <= LOWEST_OCTAVE ? LIGHT_OFF : octave < DEFAULT_OCTAVE ? LIGHT_BRIGHT : LIGHT_DIM);
+    write_led(fd, OCTAVE_UP, octave >= HIGHEST_OCTAVE ? LIGHT_OFF : octave > DEFAULT_OCTAVE ? LIGHT_BRIGHT : LIGHT_DIM);
+}
+
 // The keyboard reports only when something changes, so its first report already holds a press and
 // counts like any other: flags starts at all off. Only the encoder and knobs need a starting
 // position. Returns 1 for a new report handled, 0 for a report ignored, -1 when the keyboard has
 // gone.
-static int read_hid(int fd, unsigned char *flags, int *encoder, int *knobs, int *have_start) {
+static int read_hid(int fd, unsigned char *flags, int *encoder, int *knobs, int *have_start,
+                    int *octave_shown) {
     unsigned char buf[64];
     ssize_t r = read(fd, buf, sizeof buf);
     if (r < 0) {
@@ -331,6 +363,7 @@ static int read_hid(int fd, unsigned char *flags, int *encoder, int *knobs, int 
 
     send_changes(flags, buf + 1);
     memcpy(flags, buf + 1, FLAG_BYTES);
+    if (r > OCTAVE_BYTE) set_octave_lights(fd, buf, octave_shown);
 
     int delta = (enc - *encoder) & 0x0F;
     if (delta >= 8) delta -= 16;
@@ -349,7 +382,7 @@ static int read_hid(int fd, unsigned char *flags, int *encoder, int *knobs, int 
 // after one second when there is no keyboard (fd < 0), so the caller can look for it again.
 // flags is left holding the buttons that were down when the keyboard went.
 static void run(int fd, unsigned char *flags) {
-    int have_start = 0, encoder = 0, knobs[KNOB_COUNT] = {0};
+    int have_start = 0, encoder = 0, octave_shown = -1, knobs[KNOB_COUNT] = {0};
 
     if (fd >= 0) {
         for (int led = 0; led < LED_COUNT; led++)
@@ -376,7 +409,8 @@ static void run(int fd, unsigned char *flags) {
             logf_("keyboard gone");
             return;
         }
-        if (fd >= 0 && (pfd[0].revents & POLLIN) && read_hid(fd, flags, &encoder, knobs, &have_start) < 0)
+        if (fd >= 0 && (pfd[0].revents & POLLIN) && read_hid(fd, flags, &encoder, knobs, &have_start,
+                                                                   &octave_shown) < 0)
             return;
     }
 }
