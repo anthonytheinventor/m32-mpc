@@ -15,18 +15,29 @@ The M32's keys, strips, and pedal already play MPC tracks over USB. This project
 
 - An Akai MPC running MPC 3 in standalone mode: a Gen 1 model such as the MPC One+ or Live II, or a Gen 2 model such as the Live III or One G2. The folder carries a helper for each.
 - A Komplete Kontrol M32, connected to the MPC by USB.
-- A way to copy a folder onto the MPC's User drive.
+- A USB drive, an SD card, or a computer on the same network, to copy a folder onto the MPC.
 
 ## Install
 
 1. Download `Komplete-Kontrol-M32.zip` from the [latest release](../../releases/latest) and unzip it. You get one folder, **Komplete Kontrol M32**.
-2. Copy that folder into the `Devices` folder inside **MPC Documents** on the MPC's **User** drive (its internal storage). If `Devices` doesn't exist yet, create it.
-3. On the MPC, open Preferences and turn on **Unverified Controller Scripts**.
+2. Copy that folder into the `Devices` folder inside **MPC Documents** on the MPC's **User** drive (its internal storage). If `Devices` doesn't exist yet, create it. The next two sections show how.
+3. On the MPC, open **Preferences > Enhancements**. Turn on **Enable Enhancements**, then **Unverified Controller Scripts**.
 4. Connect the M32 by USB.
 
 The screen shows **Komplete Kontrol M32 connected** with **helper started**, then **M32 buttons and encoder connected**.
 
 The folder can have any name and sit anywhere inside `Devices`, as long as its files stay together.
+
+### Copy with a USB drive or SD card
+
+1. Put the **Komplete Kontrol M32** folder on the drive or card, and plug it into the MPC.
+2. In the MPC's browser, copy the folder to **MPC Documents/Devices** on the **User** drive.
+
+### Copy over the network
+
+1. In **Preferences > Enhancements** on the MPC, turn on **Network SMB File Share** and set a password.
+2. On a computer on the same network, open `\\<mpc-address>` in Windows File Explorer, or `smb://<mpc-address>` from **Go > Connect to Server** in the macOS Finder. Sign in as `mpc` with that password.
+3. Open the share for the internal storage (`Storage` on an MPC One+), and copy the folder into `MPC Documents/Devices`.
 
 ### Install over SSH
 
@@ -79,9 +90,13 @@ The Perform page works on the current track:
 
 Every knob moves its target from the target's current value, so nothing jumps when you switch pages or tracks.
 
+In Absolute mode, the M32's default, a full turn covers the target's full range. When a knob and its target start at different places, the target moves a little faster or slower than the knob until the two line up. Track, Preset, and Bar move one step per knob click.
+
+Tempo and sequence length have ranges far wider than one turn can control, so a full turn covers 60 to 187 BPM and 1 to 128 bars, in whole steps. To use other ranges, edit `qlinkRanges` in `kompleteKontrolM32.lua`.
+
 #### Relative mode
 
-Out of the box, each M32 knob sends an Absolute value from 0 to 127 and stops sending at either end of that range. Relative mode removes those end stops. To switch:
+Out of the box, each M32 knob sends an Absolute value from 0 to 127 and stops sending at either end of that range. Relative mode removes those end stops, and each click then moves the target by one small step. To switch:
 
 1. Connect the M32 to a computer and open the MIDI Assignment Editor in Komplete Kontrol.
 2. Set each knob to **Control Change** and **Relative**. Keep the default CC numbers.
@@ -172,6 +187,8 @@ helper/build.sh gen1-lib -
 
 The script writes the helper and launcher for each generation to `helper/out` and prints each file's type, library dependencies, and highest glibc version.
 
+`helper/test.sh` tests the helper on the computer, with a simulated keyboard. It needs `gcc` and the ALSA headers.
+
 `python tools/make_release.py` packs the scripts and the helper into `dist/Komplete-Kontrol-M32.zip`, the same zip the releases carry.
 
 ## Troubleshooting
@@ -191,6 +208,8 @@ ssh root@<mpc-address> cat /tmp/m32helper.log
 A healthy log shows the sequencer port opening, then the `hidraw` device the helper reads.
 
 **The screen shows "helper failed".** Check that both launchers and both helpers sit in the same folder as `kompleteKontrolM32.lua`.
+
+**The scripts stop loading after an MPC crash.** MPC turns enhancements off when it restarts from a crash. Turn on **Enable Enhancements** and **Unverified Controller Scripts** again.
 
 **The knobs work and the buttons do nothing.** Read the helper log, then restart the MPC app so the launcher starts the helper again.
 

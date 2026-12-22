@@ -15,7 +15,8 @@
 -- The M32's knobs send Absolute values (0-127) by default, and each one stops sending at either
 -- end. Setting them to Relative in Komplete Kontrol's MIDI Assignment Editor removes those stops.
 -- The script tells the two apart from the values themselves, so either setting works with no
--- change here (see knobModeFrom below).
+-- change here (see knobModeFrom below). In Absolute mode a full turn covers a target's full range
+-- (see catchUp below).
 --
 -- The M32's buttons and 4-D encoder use USB HID, which a script cannot read. On load this script
 -- starts m32helper (in the same folder as this script), a separate program that turns them into MIDI on a port called
@@ -58,8 +59,18 @@ local barCC = 117;
 local scriptFirstCC = 102;
 local scriptLastCC = 117;
 
-local faderStep = 1 / 127;                 -- volume, pan and send change per knob step
-local swingStep = 0.04;                    -- 1% on the MPC's swing scale (50-75%)
+local faderStep = 1 / 127;                 -- volume, pan and send change per Relative step
+local swingStep = 0.04;                    -- the same for swing: 1% on the MPC's scale (50-75%)
+
+-- What an Absolute knob covers on Q-Link targets whose own range is too wide for 128 positions
+-- (tempo goes from 20 to 999 BPM, sequence length to 12,600 bars). Both move in whole units.
+local qlinkRanges = {
+    ["SEQUENCE TEMPO"] = { 60, 187 },
+    ["GLOBAL TEMPO"] = { 60, 187 },
+    ["SEQUENCE LENGTH"] = { 1, 128 },
+};
+
+local settleMs = 300;                      -- the MPC has applied a knob's last value after this
 
 -- Loading this library starts m32helper once. It sits in the same folder as this script, so the
 -- folder can have any name and live anywhere inside Devices. Set useHelper to false to run
@@ -91,12 +102,14 @@ local lastValue = {};                      -- cc -> last value received
 local qlinkForCC = {};                     -- cc -> Q-Link index
 local knobsAreRelative = false;            -- what the knobs were last seen sending
 local mixerBase = 0;                       -- first track index of the Mixer page
+local followed = {};                       -- cc -> the value an Absolute knob has reached (see catchUp)
 
 ----------------------------------------- FUNCTIONS -------------------------------------------
 
 local function resetState()
     lastValue = {};
     qlinkForCC = {};
+    followed = {};
     mixerBase = 0;
 end
 
@@ -115,7 +128,8 @@ local function knobModeFrom(value, previous)
     return nil;
 end
 
--- Turn a knob message into a signed number of steps.
+-- Turn a knob message into a signed number of steps. For an Absolute knob, also returns the
+-- position it came from.
 local function stepsFrom(cc, value)
     local previous = lastValue[cc];
     lastValue[cc] = value;
@@ -144,7 +158,7 @@ local function stepsFrom(cc, value)
     if math.abs(steps) > absoluteJumpLimit then
         return 0;
     end
-    return steps;
+    return steps, previous;
 end
 
 local function clamp(value, low, high)
@@ -154,6 +168,84 @@ local function clamp(value, low, high)
         return high;
     end
     return value;
+end
+
+-- Move a value with an Absolute knob, without a jump. The value covers its remaining range while
+-- the knob covers the rest of its own, so both reach either end together, and from then on the
+-- value matches the knob. get and set read and write the value; low and high are its ends.
+--
+-- The MPC applies a value a moment after it is set and rounds many of them, so the script keeps
+-- its own copy. HandleTimer reads what the MPC made of it once the knob rests; if that has
+-- changed by the next turn, something else moved the value and the knob starts from there.
+local function catchUp(cc, steps, previous, low, high, get, set)
+    local last = followed[cc];
+    local value;
+    if last ~= nil and (last.settled == nil or last.settled == get()) then
+        value = last.value;
+    else
+        value = get();
+    end
+
+    low = math.min(low, value);
+    high = math.max(high, value);
+    if steps > 0 then
+        value = value + (high - value) * steps / (127 - previous);
+    else
+        value = value + (value - low) * steps / previous;
+    end
+
+    followed[cc] = { value = value, get = get };
+    set(value);
+    kompleteKontrolM32.timer.Start(settleMs);
+end
+
+-- Move a value between 0 and 1. previous is nil for a Relative knob, which adds its steps.
+local function moveValue(cc, steps, previous, relativeStep, get, set)
+    if previous == nil then
+        set(clamp(get() + steps * relativeStep, 0, 1));
+    else
+        catchUp(cc, steps, previous, 0, 1, get, set);
+        -- The MPC can drop the last of many quick changes, so HandleTimer sends it once more.
+        followed[cc].resend = function() set(followed[cc].value); end;
+    end
+end
+
+local function moveProperty(cc, steps, previous, property)
+    moveValue(cc, steps, previous, faderStep,
+        function() return property.value; end,
+        function(value) property.value = value; end);
+end
+
+local function wholeNumber(value)
+    return math.floor(value + 0.5);
+end
+
+-- A Q-Link's position from 0 to 127. The MPC rounds it down, so take the middle of the step:
+-- the first click then never moves the value the wrong way.
+local function qlinkPosition(qlink)
+    local position = qlink.GetPosition();
+    if position > 0 and position < 127 then
+        position = position + 0.5;
+    end
+    return position;
+end
+
+local function handleQLink(cc, qlink, steps, previous)
+    if previous == nil then
+        qlink.Twist(steps, false);
+        return;
+    end
+
+    local range = qlinkRanges[string.upper(qlink.TargetName.value)];
+    if range ~= nil then
+        catchUp(cc, steps, previous, range[1], range[2],
+            function() return qlink.GetValue(); end,
+            function(value) qlink.SetValue(wholeNumber(value)); end);
+    else
+        catchUp(cc, steps, previous, 0, 127,
+            function() return qlinkPosition(qlink); end,
+            function(value) qlink.SetPosition(wholeNumber(value)); end);
+    end
 end
 
 local function show(primary, secondary)
@@ -190,19 +282,19 @@ local function currentNormalTrack()
     return nil;
 end
 
-local function handleMixer(knob, steps)
+local function handleMixer(cc, steps, previous)
     local current = currentNormalTrack();
     if current ~= nil then
         mixerBase = (current // mixerTracks) * mixerTracks;
     end
 
-    local index = mixerBase + knob;
+    local index = mixerBase + cc - mixerFirstCC;
     if index >= mpc.tracks.normalTracks.Count.value then
         show("Mixer", "no track " .. (index + 1));
         return;
     end
     local track = mpc.tracks.normalTracks[index];
-    track.Volume.value = clamp(track.Volume.value + steps * faderStep, 0, 1);
+    moveProperty(cc, steps, previous, track.Volume);
     show(track.Name.value, "Volume " .. dbText(track.VolumeDB.value));
 end
 
@@ -216,7 +308,7 @@ local function currentTrackOrWarn(what)
     return mpc.tracks.normalTracks[index];
 end
 
-local function handlePerform(cc, steps)
+local function handlePerform(cc, steps, previous)
     local current = mpc.tracks.currentTrack;
 
     if cc == trackCC then
@@ -236,13 +328,17 @@ local function handlePerform(cc, steps)
         show(current.Name.value, current.PluginPresetName.value);
 
     elseif cc == volumeCC then
-        current.Volume.value = clamp(current.Volume.value + steps * faderStep, 0, 1);
+        moveProperty(cc, steps, previous, current.Volume);
         show(current.Name.value, "Volume " .. dbText(current.VolumeDB.value));
 
     elseif cc == panCC then
         local track = currentTrackOrWarn("Pan");
         if track ~= nil then
-            track.Pan.value = clamp(track.Pan.value + steps * faderStep, 0, 1);
+            -- Center falls between two positions of an Absolute knob, so both of them mean center.
+            local pan = track.Pan;
+            moveValue(cc, steps, previous, faderStep,
+                function() return pan.value; end,
+                function(value) pan.value = math.abs(value - 0.5) < 0.004 and 0.5 or value; end);
             show(track.Name.value, "Pan " .. panText(track.Pan.value));
         end
 
@@ -251,15 +347,17 @@ local function handlePerform(cc, steps)
         local track = currentTrackOrWarn(label);
         if track ~= nil then
             local send = cc == send1CC and track.Send1 or track.Send2;
-            send.value = clamp(send.value + steps * faderStep, 0, 1);
+            moveProperty(cc, steps, previous, send);
             show(track.Name.value, label .. " " .. percentText(send.value));
         end
 
     elseif cc == swingCC then
         local quantiser = mpc.sequencer.quantiser;
-        local swing = clamp(quantiser.GetSwing() + steps * swingStep, 0, 1);
-        quantiser.SetSwing(swing);
-        show("Swing", string.format("%d%%", math.floor(50 + swing * 25 + 0.5)));
+        local swing = nil;
+        moveValue(cc, steps, previous, swingStep,
+            function() return quantiser.GetSwing(); end,
+            function(value) swing = value; quantiser.SetSwing(value); end);
+        show("Swing", string.format("%d%%", wholeNumber(50 + swing * 25)));
 
     elseif cc == barCC then
         mpc.sequencer.JumpByBar(steps);
@@ -288,8 +386,8 @@ local function startHelper()
     return message;
 end
 
--- Every knob goes through the script, which turns each message into a twist, so a Q-Link never
--- jumps to where the M32's knob happens to be, whichever mode the knobs are in.
+-- Every knob goes through the script, so a Q-Link never jumps to where the M32's knob happens to
+-- be, whichever mode the knobs are in.
 local function addQLinkMappings()
     for _, page in ipairs(qlinkPages) do
         for i, cc in ipairs(page.ccs) do
@@ -317,18 +415,18 @@ function kompleteKontrolM32.HandleMIDINoteOff(channel, note, velocity)
 end
 
 function kompleteKontrolM32.HandleMIDICC(channel, cc, value)
-    local steps = stepsFrom(cc, value);
+    local steps, previous = stepsFrom(cc, value);
     if steps == 0 then
         return;
     end
 
     local qlinkIndex = qlinkForCC[cc];
     if qlinkIndex ~= nil then
-        mpc.controlSurface.qlinks[qlinkIndex].Twist(steps, false);
+        handleQLink(cc, mpc.controlSurface.qlinks[qlinkIndex], steps, previous);
     elseif cc >= mixerFirstCC and cc < mixerFirstCC + mixerTracks then
-        handleMixer(cc - mixerFirstCC, steps);
+        handleMixer(cc, steps, previous);
     elseif cc >= trackCC and cc <= barCC then
-        handlePerform(cc, steps);
+        handlePerform(cc, steps, previous);
     end
 end
 
@@ -336,6 +434,20 @@ function kompleteKontrolM32.HandleMIDISysex(sysexChars)
 end
 
 function kompleteKontrolM32.HandleTimer()
+    local waiting = false;
+    for _, last in pairs(followed) do
+        if last.resend ~= nil then
+            pcall(last.resend);                         -- fails if its track is gone
+            last.resend = nil;
+            waiting = true;
+        elseif last.settled == nil then
+            local ok, value = pcall(last.get);
+            last.settled = ok and value or false;       -- false: read the value again next time
+        end
+    end
+    if not waiting then
+        kompleteKontrolM32.timer.Stop();
+    end
 end
 
 function kompleteKontrolM32.OnLoad()
@@ -351,6 +463,8 @@ function kompleteKontrolM32.OnLoad()
 end
 
 function kompleteKontrolM32.OnUnload()
+    kompleteKontrolM32.timer.Stop();
+
     for cc = scriptFirstCC, scriptLastCC do
         kompleteKontrolM32.mappings.script.RemoveCCToScript(knobChannel, cc);
     end

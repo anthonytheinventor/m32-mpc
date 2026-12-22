@@ -173,8 +173,18 @@ static void read_seq(int fd) {
     }
 }
 
+// Send a note for every flag that differs between two states.
+static void send_changes(const unsigned char *was, const unsigned char *now) {
+    for (int bit = 0; bit < FLAG_BITS; bit++) {
+        int a = (was[bit / 8] >> (bit % 8)) & 1, b = (now[bit / 8] >> (bit % 8)) & 1;
+        if (a != b) send_note(bit, b);
+    }
+}
+
+// The keyboard reports only when something changes, so its first report already holds a press and
+// counts like any other: flags starts at all off. Only the encoder needs a starting position.
 // Returns 1 for a new report handled, 0 for a report ignored, -1 when the keyboard has gone.
-static int read_hid(int fd, unsigned char *flags, int *encoder, int *have_state) {
+static int read_hid(int fd, unsigned char *flags, int *encoder, int *have_encoder) {
     unsigned char buf[64];
     ssize_t r = read(fd, buf, sizeof buf);
     if (r < 0) {
@@ -185,20 +195,14 @@ static int read_hid(int fd, unsigned char *flags, int *encoder, int *have_state)
     if (r <= ENCODER_BYTE || buf[0] != REPORT_ID) return 0;
 
     int enc = buf[ENCODER_BYTE] & 0x0F;
-    if (!*have_state) {
-        memcpy(flags, buf + 1, FLAG_BYTES);
+    if (!*have_encoder) {
         *encoder = enc;
-        *have_state = 1;
+        *have_encoder = 1;
         logf_("first report: flags %02x %02x %02x %02x %02x, encoder %d",
-              flags[0], flags[1], flags[2], flags[3], flags[4], enc);
-        return 1;
+              buf[1], buf[2], buf[3], buf[4], buf[5], enc);
     }
 
-    for (int bit = 0; bit < FLAG_BITS; bit++) {
-        int was = (flags[bit / 8] >> (bit % 8)) & 1;
-        int now = (buf[1 + bit / 8] >> (bit % 8)) & 1;
-        if (was != now) send_note(bit, now);
-    }
+    send_changes(flags, buf + 1);
     memcpy(flags, buf + 1, FLAG_BYTES);
 
     int delta = (enc - *encoder) & 0x0F;
@@ -210,9 +214,9 @@ static int read_hid(int fd, unsigned char *flags, int *encoder, int *have_state)
 
 // Wait for the keyboard's reports and for light commands. Returns when the keyboard goes away, or
 // after one second when there is no keyboard (fd < 0), so the caller can look for it again.
-static void run(int fd) {
-    unsigned char flags[FLAG_BYTES] = {0};
-    int have_state = 0, encoder = 0;
+// flags is left holding the buttons that were down when the keyboard went.
+static void run(int fd, unsigned char *flags) {
+    int have_encoder = 0, encoder = 0;
 
     if (fd >= 0)
         for (int led = 0; led < LED_COUNT; led++)
@@ -237,9 +241,17 @@ static void run(int fd) {
             logf_("keyboard gone");
             return;
         }
-        if (fd >= 0 && (pfd[0].revents & POLLIN) && read_hid(fd, flags, &encoder, &have_state) < 0)
+        if (fd >= 0 && (pfd[0].revents & POLLIN) && read_hid(fd, flags, &encoder, &have_encoder) < 0)
             return;
     }
+}
+
+// Serve one connected keyboard until it goes away, then release every button that was still down.
+static void use_keyboard(int fd) {
+    static const unsigned char all_off[FLAG_BYTES];
+    unsigned char flags[FLAG_BYTES] = {0};
+    run(fd, flags);
+    send_changes(flags, all_off);
 }
 
 int main(int argc, char **argv) {
@@ -260,11 +272,11 @@ int main(int argc, char **argv) {
         char path[300];
         int fd = open_m32(path, sizeof path);
         if (fd < 0) {
-            run(-1);  // keep taking light commands while waiting for the keyboard
+            run(-1, NULL);  // keep taking light commands while waiting for the keyboard
             continue;
         }
         logf_("reading %s", path);
-        run(fd);
+        use_keyboard(fd);
         close(fd);
     }
 }

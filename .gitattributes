@@ -1,3 +1,4 @@
 * text=auto eol=lf
 *.so binary
 helper/out/m32helper binary
+helper/out/m32helper64 binary
