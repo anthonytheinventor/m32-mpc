@@ -14,52 +14,53 @@ The M32's keys, strips, and pedal already play MPC tracks over USB. This project
 
 ## What you need
 
-- An Akai MPC running MPC 3 in standalone mode: a Gen 1 model such as the MPC One+ or Live II, or a Gen 2 model such as the Live III or One G2. The folder carries a helper for each.
+- An Akai MPC running MPC OS 3.11 or later in standalone mode: a Gen 1 model such as the MPC One+ or Live II, or a Gen 2 model such as the Live III or One G2.
 - A Komplete Kontrol M32, connected to the MPC by USB.
 - A USB drive, an SD card, or a computer on the same network, to copy a folder onto the MPC.
 
 ## Install
 
-1. Download `Komplete-Kontrol-M32.zip` from the [latest release](../../releases/latest) and unzip it. You get one folder, **Komplete Kontrol M32**.
-2. Copy that folder into the `Devices` folder inside **MPC Documents** on the MPC's **User** drive (its internal storage). If `Devices` doesn't exist yet, create it. The next two sections show how.
-3. On the MPC, open **Preferences > Enhancements**. Turn on **Enable Enhancements**, then **Unverified Controller Scripts**.
-4. Connect the M32 by USB.
+1. Download the zip for your MPC from the [latest release](../../releases/latest) and unzip it:
+   - **Gen 1:** `Komplete-Kontrol-M32-<version>-mpc-armv7.zip`
+   - **Gen 2:** `Komplete-Kontrol-M32-<version>-mpc-aarch64.zip`
+2. If you installed version 1.4.0 or earlier, delete the old **Komplete Kontrol M32** folder from `MPC Documents/Devices` on the MPC. The MPC loads only one copy of each script.
+3. Put the **Komplete-Kontrol-M32** folder on the MPC in one of the ways below.
+4. On the MPC, open **Preferences > Enhancements**. Turn on **Enable Enhancements**, then **Unverified Controller Scripts**.
+5. Connect the M32 by USB.
 
 The screen shows **Komplete Kontrol M32 connected** with **helper started**, then **M32 buttons and encoder connected**.
 
-The folder can have any name and sit anywhere inside `Devices`, as long as its files stay together.
+### With a USB drive or SD card
 
-### Copy with a USB drive or SD card
+1. Copy the **Komplete-Kontrol-M32** folder from the unzipped files to the drive or card, and plug it into the MPC.
+2. In the MPC's browser, copy the folder to **MPC Documents/Devices** on the **User** drive (the MPC's internal storage). If `Devices` doesn't exist yet, create it.
 
-1. Put the **Komplete Kontrol M32** folder on the drive or card, and plug it into the MPC.
-2. In the MPC's browser, copy the folder to **MPC Documents/Devices** on the **User** drive.
-
-### Copy over the network
+### Over the network
 
 1. In **Preferences > Enhancements** on the MPC, turn on **Network SMB File Share** and set a password.
 2. On a computer on the same network, open `\\<mpc-address>` in Windows File Explorer, or `smb://<mpc-address>` from **Go > Connect to Server** in the macOS Finder. Sign in as `mpc` with that password.
-3. Open the share for the internal storage (`Storage` on an MPC One+), and copy the folder into `MPC Documents/Devices`.
+3. Open the share for the internal storage (`Storage` on an MPC One+), and copy the **Komplete-Kontrol-M32** folder into `MPC Documents/Devices`.
 
-### Install over SSH
+### With the installer
 
-If you reach your MPC over SSH as root, run this from the unzipped folder, with your MPC's address in place of `<mpc-address>`:
+If you reach your MPC over SSH as root, the installer finds the `Devices` folder, checks the files, and restarts the MPC app for you. Save your project, then run these from the folder that holds the unzipped files:
 
 ```sh
-MPC="root@<mpc-address>"
-DEST="/storage/MPC Documents/Devices/Komplete Kontrol M32"
-
-ssh "$MPC" "mkdir -p '$DEST'"
-for f in *; do
-    ssh "$MPC" "cat > '$DEST/$f'" < "$f"
-done
+scp -r Komplete-Kontrol-M32-<version> root@<mpc-address>:/tmp/
+ssh -t root@<mpc-address> sh /tmp/Komplete-Kontrol-M32-<version>/install.sh
 ```
 
-On an MPC Live III, MPC Documents lives under `/nvme`, so use `/nvme/MPC Documents` in `DEST`.
+The installer updates only folders it installed itself. If you copied the folder by hand before, delete it first.
 
 ### Updating
 
-- After you change a script, turn Unverified Controller Scripts off and on again. The MPC reloads the scripts.
-- After you replace the helper, restart the MPC app. The launcher starts the helper once per app start.
+- **With the installer:** run the new version's installer. If you edited a script, the installer keeps your copy next to the new one, as `<script>.lua.edited-<version>`.
+- **By hand:** replace the folder, then restart the MPC app. The launcher starts the helper once per app start.
+- **After you edit a script:** turn Unverified Controller Scripts off and on again. The MPC reloads the scripts.
+
+### Uninstalling
+
+Run `uninstall.sh` from the installed folder over SSH, or delete the **Komplete-Kontrol-M32** folder and restart the MPC app.
 
 ## Controls
 
@@ -186,7 +187,7 @@ The keyboard forgets the takeover when you unplug it, and the helper ends it whe
 
 ## Building the helper
 
-The release zip and `helper/out` hold prebuilt binaries for both generations. To build them yourself, use Ubuntu or WSL with both ARM cross compilers and the ALSA headers:
+`helper/out` holds prebuilt binaries for both generations, and each release zip holds the pair for its own. To build them yourself, use Ubuntu or WSL with both ARM cross compilers and the ALSA headers:
 
 ```sh
 sudo apt install gcc-arm-linux-gnueabihf gcc-aarch64-linux-gnu libasound2-dev file
@@ -204,7 +205,13 @@ The script writes the helper and launcher for each generation to `helper/out` an
 
 `helper/test.sh` tests the helper on the computer, with a simulated keyboard. It needs `gcc` and the ALSA headers.
 
-`python tools/make_release.py` packs the scripts and the helper into `dist/Komplete-Kontrol-M32.zip`, the same zip the releases carry.
+## Building the release
+
+`tools/make_release.py` writes both release zips to `dist`. It uses the packager for controller scripts with a program from Open MPC's [mpc-vst-plugins](https://github.com/open-mpc/mpc-vst-plugins), which [pull request 2118](https://github.com/open-mpc/mpc-vst-plugins/pull/2118) adds:
+
+```sh
+python tools/make_release.py <version> --packager <mpc-vst-plugins folder>
+```
 
 ## Troubleshooting
 
@@ -222,7 +229,7 @@ ssh root@<mpc-address> cat /tmp/m32helper.log
 
 A healthy log shows the sequencer port opening, the `hidraw` device the helper reads, and **screen and knobs taken over**.
 
-**The screen shows "helper failed".** Check that both launchers and both helpers sit in the same folder as `kompleteKontrolM32.lua`.
+**The screen shows "helper failed".** Check that you installed the zip for your MPC's generation, and that the launcher and the helper sit in the same folder as `kompleteKontrolM32.lua`.
 
 **The scripts stop loading after an MPC crash.** MPC turns enhancements off when it restarts from a crash. Turn on **Enable Enhancements** and **Unverified Controller Scripts** again.
 
