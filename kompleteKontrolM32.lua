@@ -241,17 +241,24 @@ end
 --
 -- The MPC applies a value a moment after it is set and rounds many of them, so the script keeps
 -- its own copy. HandleTimer reads what the MPC made of it once the knob rests; if that has
--- changed by the next turn, something else moved the value and the knob starts from there.
+-- changed by the next turn, something else moved the value and the knob starts from there. It also
+-- starts from the MPC's value after a change of track, since most knobs then have a new target.
 local function reachedValue(cc, get)
     local last = followed[cc];
-    if last ~= nil and (last.settled == nil or last.settled == get()) then
+    if last ~= nil and last.track == mpc.tracks.currentTrack.Index.value and
+       (last.settled == nil or last.settled == get()) then
         return last.value;
     end
     return get();
 end
 
 local function setReached(cc, value, get, set)
-    followed[cc] = { value = value, get = get };
+    local track = mpc.tracks.currentTrack.Index.value;
+    local last = followed[cc];
+    if last ~= nil and last.track ~= track and last.resend ~= nil then
+        pcall(last.resend);                             -- finish the last track's value first
+    end
+    followed[cc] = { value = value, get = get, track = track };
     set(value);
     settleFrom = kompleteKontrolM32.timer.Now();
     runTimer(timerMs);
@@ -430,7 +437,18 @@ local function handlePerform(cc, steps, previous)
         show(current.Name.value, current.PluginPresetName.value);
 
     elseif cc == volumeCC then
-        moveProperty(cc, steps, previous, current.Volume);
+        -- Stay with this track: the value is sent once more a moment later (see moveValue), when
+        -- another track may be the current one.
+        local index = current.Index.value;
+        local normal = currentNormalTrack() ~= nil;
+        local volume = normal and mpc.tracks.normalTracks[index].Volume or current.Volume;
+        moveValue(cc, steps, previous, faderStep,
+            function() return volume.value; end,
+            function(value)
+                if normal or current.Index.value == index then
+                    volume.value = value;
+                end
+            end);
         show(current.Name.value, "Volume " .. dbText(current.VolumeDB.value));
 
     elseif cc == panCC then
