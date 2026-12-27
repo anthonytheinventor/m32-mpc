@@ -207,7 +207,7 @@ The script writes the helper and launcher for each generation to `helper/out` an
 
 ## Building the release
 
-`tools/make_release.py` writes both release zips to `dist`. It uses the packager for controller scripts with a program from Open MPC's [mpc-vst-plugins](https://github.com/open-mpc/mpc-vst-plugins), which [pull request 2118](https://github.com/open-mpc/mpc-vst-plugins/pull/2118) adds:
+`tools/make_release.py` writes both release zips to `dist`. It uses the packager for controller scripts with a program from Open MPC's [mpc-vst-plugins](https://github.com/open-mpc/mpc-vst-plugins):
 
 ```sh
 python tools/make_release.py <version> --packager <mpc-vst-plugins folder>
