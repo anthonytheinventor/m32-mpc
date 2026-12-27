@@ -10,12 +10,27 @@
 #include <sched.h>
 #include <signal.h>
 #include <spawn.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 extern char **environ;
+
+// MPC's environment without LD_PRELOAD. MPC preloads the libraries of its add-ins that way, and the
+// helper must not load them too. Falls back to the environment as it is if there is no memory.
+static char **environment(void) {
+    size_t n = 0;
+    while (environ && environ[n]) n++;
+    char **copy = malloc((n + 1) * sizeof *copy);
+    if (!copy) return environ;
+    size_t kept = 0;
+    for (size_t i = 0; i < n; i++)
+        if (strncmp(environ[i], "LD_PRELOAD=", 11) != 0) copy[kept++] = environ[i];
+    copy[kept] = NULL;
+    return copy;
+}
 
 __attribute__((constructor)) static void start_helper(void) {
     Dl_info info;
@@ -53,8 +68,10 @@ __attribute__((constructor)) static void start_helper(void) {
                                         POSIX_SPAWN_SETSCHEDULER | POSIX_SPAWN_SETSID);
 
     char *argv[] = {path, "--detach", NULL};
+    char **env = environment();
     pid_t pid;
-    if (posix_spawn(&pid, path, NULL, &attr, argv, environ) == 0)
+    if (posix_spawn(&pid, path, NULL, &attr, argv, env) == 0)
         waitpid(pid, NULL, 0);  // the helper forks and this first process exits right away
+    if (env != environ) free(env);
     posix_spawnattr_destroy(&attr);
 }

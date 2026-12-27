@@ -203,7 +203,7 @@ helper/build.sh gen1-lib -
 
 The script writes the helper and launcher for each generation to `helper/out` and prints each file's type, library dependencies, and highest glibc version.
 
-`helper/test.sh` tests the helper on the computer, with a simulated keyboard. It needs `gcc` and the ALSA headers.
+`helper/test.sh` tests the helper and its launcher on the computer, with a simulated keyboard. It needs `gcc` and the ALSA headers.
 
 ## Building the release
 
