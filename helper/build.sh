@@ -27,7 +27,12 @@ build() {
     for f in "$OUT/m32helper$suffix" "$OUT/libm32launch$suffix.so"; do
         file "$f"
         $cc-readelf -d "$f" | grep NEEDED
-        $cc-objdump -T "$f" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1
+        local glibc=$($cc-objdump -T "$f" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+        echo "$glibc"
+        if [ "$(printf '%s\n' "$glibc" GLIBC_2.36 | sort -V | tail -1)" != GLIBC_2.36 ]; then
+            echo "$f needs $glibc, and Open MPC's catalog takes 2.36 at most" >&2
+            exit 1
+        fi
     done
 }
 

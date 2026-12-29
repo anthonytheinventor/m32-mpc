@@ -27,3 +27,12 @@ echo "launcher: ok"
 
 gcc -O1 -Wall -Wextra -Wno-unused-function -fsanitize=address,undefined -o "$out/test" test_helper.c -lasound
 "$out/test" "$@" 2>/dev/null
+[ $# -eq 0 ] || exit 0
+
+# The USB access, with a simulated keyboard on Linux's virtual USB port. Needs root for that port.
+if [ "$(id -u)" = 0 ] && modprobe vhci_hcd 2>/dev/null && modprobe usbhid 2>/dev/null; then
+    gcc -O1 -Wall -Wextra -fsanitize=address,undefined -o "$out/usb" test_usb.c
+    python3 -I test_usb.py "$out/usb"
+else
+    echo "USB test skipped: it needs root and the vhci_hcd and usbhid kernel modules"
+fi

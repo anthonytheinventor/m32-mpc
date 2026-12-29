@@ -171,6 +171,7 @@ The M32 talks over USB in two ways. Its MIDI port carries the keys, strips, peda
 | `kompleteKontrolM32.ini` / `.lua` | Controller script for the M32's MIDI port. Handles the four knob pages, writes the text for the screen, and starts the helper on load. |
 | `kompleteKontrolM32Controls.ini` / `.lua` | Controller script for the helper's port. Handles the encoder, the buttons, and the lights, and passes knob turns on to the main script. |
 | `helper/m32helper.c` | Reads the M32's HID reports and sends them as MIDI on an ALSA port named **M32 Controls**. Sets button lights and draws on the screen from the messages the scripts send back. |
+| `helper/m32usb.h` | Finds the M32 and talks to its HID interface through Linux's USB device files, the same way on both MPC generations. The keyboard's MIDI port stays with the MPC. |
 | `helper/m32screen.h` | The font and layout for the 128×32 screen. |
 | `helper/m32saver.h` | The screen saver. |
 | `helper/m32launch.c` | A tiny shared library. The main script loads it with `package.loadlib` from its own folder, and its constructor gives the helper execute permission and starts it as a separate process. |
@@ -203,7 +204,7 @@ helper/build.sh gen1-lib -
 
 The script writes the helper and launcher for each generation to `helper/out` and prints each file's type, library dependencies, and highest glibc version.
 
-`helper/test.sh` tests the helper and its launcher on the computer, with a simulated keyboard. It needs `gcc` and the ALSA headers.
+`helper/test.sh` tests the helper and its launcher on the computer, with a simulated keyboard. It needs `gcc` and the ALSA headers. Run it as root to include the USB test, which plugs the simulated keyboard into Linux's virtual USB port.
 
 ## Building the release
 
@@ -227,7 +228,7 @@ ssh root@<mpc-address> journalctl -f
 ssh root@<mpc-address> cat /tmp/m32helper.log
 ```
 
-A healthy log shows the sequencer port opening, the `hidraw` device the helper reads, and **screen and knobs taken over**.
+A healthy log shows the sequencer port opening, the USB device the helper reads, and **screen and knobs taken over**.
 
 **The screen shows "helper failed".** Check that you installed the zip for your MPC's generation, and that the launcher and the helper sit in the same folder as `kompleteKontrolM32.lua`.
 

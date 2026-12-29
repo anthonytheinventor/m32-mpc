@@ -30,7 +30,6 @@
 
 #define _GNU_SOURCE
 #include <alsa/asoundlib.h>
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -47,9 +46,9 @@
 
 #include "m32saver.h"
 #include "m32screen.h"
+#include "m32usb.h"
 
 #define PORT_NAME "M32 Controls"
-#define HID_ID "HID_ID=0003:000017CC:00001860"
 #define REPORT_ID 0x01
 #define FLAG_BYTES 5
 #define FLAG_BITS (FLAG_BYTES * 8)
@@ -85,6 +84,7 @@ static int led_value[LED_COUNT];   /* -1 = never set by the script */
 
 static int want_takeover;            /* the script asked for the screen and knobs */
 static volatile sig_atomic_t taken_fd = -1;   /* the keyboard whose screen and knobs the helper has */
+static volatile sig_atomic_t open_fd = -1;    /* the keyboard in use */
 static unsigned char picture[SCREEN_BYTES];
 static int picture_changed;
 
@@ -178,34 +178,10 @@ static void send_cc(int cc, int value) {
     send_event(&ev);
 }
 
-// Find the M32's hidraw node by its USB ids. Returns an open fd or -1.
-static int open_m32(char *path_out, size_t n) {
-    DIR *d = opendir("/sys/class/hidraw");
-    if (!d) return -1;
-    struct dirent *e;
-    int fd = -1;
-    while (fd < 0 && (e = readdir(d)) != NULL) {
-        if (strncmp(e->d_name, "hidraw", 6) != 0) continue;
-        char uevent[300], line[256];
-        snprintf(uevent, sizeof uevent, "/sys/class/hidraw/%s/device/uevent", e->d_name);
-        FILE *f = fopen(uevent, "r");
-        if (!f) continue;
-        int match = 0;
-        while (fgets(line, sizeof line, f))
-            if (strncmp(line, HID_ID, strlen(HID_ID)) == 0) match = 1;
-        fclose(f);
-        if (!match) continue;
-        snprintf(path_out, n, "/dev/%s", e->d_name);
-        fd = open(path_out, O_RDWR | O_CLOEXEC);
-    }
-    closedir(d);
-    return fd;
-}
-
 static void write_led(int fd, int led, int value) {
     unsigned char report[LED_REPORT_SIZE] = {LED_REPORT_ID, 0xAA, 0xAB, 0xAC, (unsigned char)led,
                                              (unsigned char)value};
-    if (write(fd, report, sizeof report) != (ssize_t)sizeof report)
+    if (keyboard_write(fd, report, sizeof report) != (ssize_t)sizeof report)
         logf_("light %d: write failed: %s", led, strerror(errno));
 }
 
@@ -228,7 +204,7 @@ static void send_frame(const unsigned char *frame) {
                                                     SCREEN_WIDTH, 0, 2, 0};
         for (int i = 0; i < SCREEN_BYTES / 2; i++)
             report[9 + i] = (unsigned char)~frame[band * SCREEN_WIDTH + i];
-        if (write(taken_fd, report, sizeof report) != (ssize_t)sizeof report) {
+        if (keyboard_write(taken_fd, report, sizeof report) != (ssize_t)sizeof report) {
             logf_("screen: write failed: %s", strerror(errno));
             return;
         }
@@ -271,7 +247,7 @@ static int run_saver(void) {
 }
 
 static void take_over(int fd) {
-    if (write(fd, take_report, sizeof take_report) != (ssize_t)sizeof take_report) {
+    if (keyboard_write(fd, take_report, sizeof take_report) != (ssize_t)sizeof take_report) {
         logf_("take over: write failed: %s", strerror(errno));
         return;
     }
@@ -283,7 +259,7 @@ static void take_over(int fd) {
 
 static void give_back(void) {
     if (taken_fd < 0) return;
-    if (write(taken_fd, give_report, sizeof give_report) == (ssize_t)sizeof give_report)
+    if (keyboard_write(taken_fd, give_report, sizeof give_report) == (ssize_t)sizeof give_report)
         logf_("screen and knobs given back");
     taken_fd = -1;
     send_cc(TAKEN_CC, 0);
@@ -291,7 +267,8 @@ static void give_back(void) {
 
 static void on_stop(int s) {
     (void)s;
-    if (taken_fd >= 0 && write(taken_fd, give_report, sizeof give_report) < 0) { /* nothing to do */ }
+    if (taken_fd >= 0) keyboard_write(taken_fd, give_report, sizeof give_report);
+    if (open_fd >= 0) keyboard_close(open_fd);
     _exit(0);
 }
 
@@ -394,7 +371,7 @@ static void set_octave_lights(int fd, const unsigned char *report, int *shown) {
 static int read_hid(int fd, unsigned char *flags, int *encoder, int *knobs, int *have_start,
                     int *octave_shown) {
     unsigned char buf[64];
-    ssize_t r = read(fd, buf, sizeof buf);
+    ssize_t r = keyboard_read(fd, buf, sizeof buf);
     if (r < 0) {
         if (errno == EINTR || errno == EAGAIN) return 0;
         logf_("read ended: %s", strerror(errno));
@@ -449,7 +426,7 @@ static void run(int fd, unsigned char *flags) {
     for (;;) {
         struct pollfd pfd[8];
         int n = 0;
-        if (fd >= 0) pfd[n++] = (struct pollfd){.fd = fd, .events = POLLIN};
+        if (fd >= 0) pfd[n++] = (struct pollfd){.fd = fd, .events = KEYBOARD_READY};
         int seq_first = n;
         n += snd_seq_poll_descriptors(seq, pfd + n, (unsigned)nseq, POLLIN);
 
@@ -464,7 +441,7 @@ static void run(int fd, unsigned char *flags) {
             logf_("keyboard gone");
             return;
         }
-        if (fd >= 0 && (pfd[0].revents & POLLIN) && read_hid(fd, flags, &encoder, knobs, &have_start,
+        if (fd >= 0 && (pfd[0].revents & KEYBOARD_READY) && read_hid(fd, flags, &encoder, knobs, &have_start,
                                                                    &octave_shown) < 0)
             return;
     }
@@ -498,15 +475,22 @@ int main(int argc, char **argv) {
 
     for (int led = 0; led < LED_COUNT; led++) led_value[led] = -1;
 
+    int last_error = 0;
     for (;;) {
-        char path[300];
-        int fd = open_m32(path, sizeof path);
-        if (fd < 0) {
-            run(-1, NULL);  // keep taking messages while waiting for the keyboard
-            continue;
+        char path[64];
+        int fd = keyboard_open(path, sizeof path);
+        if (fd >= 0) {
+            logf_("reading %s", path);
+            open_fd = fd;
+            use_keyboard(fd);
+            open_fd = -1;
+            keyboard_close(fd);
+            last_error = 0;
+        } else if (errno != last_error) {
+            last_error = errno;
+            if (last_error == ENODEV) logf_("waiting for the keyboard");
+            else logf_("cannot open the keyboard %s: %s", path, strerror(last_error));
         }
-        logf_("reading %s", path);
-        use_keyboard(fd);
-        close(fd);
+        run(-1, NULL);  // keep taking messages while waiting for the keyboard
     }
 }

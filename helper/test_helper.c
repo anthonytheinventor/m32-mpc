@@ -1,5 +1,16 @@
 // Tests m32helper.c on a PC: a socket pair stands in for the keyboard, and the ALSA calls are
 // replaced here so the MIDI it sends can be read back. Run helper/test.sh.
+#define _GNU_SOURCE
+#define M32USB_H                     // instead of m32usb.h, which test_usb.py tests
+#include <poll.h>
+#include <sys/types.h>
+#include <unistd.h>
+#define KEYBOARD_READY POLLIN
+static int keyboard_open(char *path, size_t n) { (void)path; (void)n; return -1; }
+static void keyboard_close(int fd) { close(fd); }
+static ssize_t keyboard_read(int fd, unsigned char *data, size_t size) { return read(fd, data, size); }
+static ssize_t keyboard_write(int fd, const void *data, size_t size) { return write(fd, data, size); }
+
 #define main m32helper_main
 #include "m32helper.c"
 #undef main
