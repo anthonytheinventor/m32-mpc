@@ -12,10 +12,11 @@
 --
 -- Turn and push act as the MPC's data wheel; pushing the encoder left, right, up or down moves
 -- the cursor. Most buttons act as the matching MPC button, so Shift combinations work as on the
--- MPC. Loop, Metro and Arp switch those on and off and stay lit while on. Preset up and down step
--- through the current plugin's presets. Shift + Page - mutes the current track and Shift +
--- Page + solos it. Ideas opens Clip Launch and stays lit there; pressed
--- again, it goes back to the screen you came from. Any button without a job shows its number on the MPC screen.
+-- MPC. Shift + Play plays from the start. Loop, Metro and Arp switch those on and off and stay
+-- lit while on. Preset up and down step through the current plugin's presets. Shift + Page -
+-- mutes the current track and Shift + Page + solos it. Ideas opens Clip Launch and stays lit
+-- there; pressed again, it goes back to the screen you came from. Any button without a job shows
+-- its number on the MPC screen.
 -----------------------------------------------------------------------------------------------
 
 ----------------------------------------- CONSTANTS -------------------------------------------
@@ -64,12 +65,13 @@ local clipLaunchMode = "Clip Matrix";
 local muteNote = 14;
 local soloNote = 15;
 local shiftNote = 0;
+local playNote = 9;             -- with Shift held: play from the start
 
 local firstKnobNote = 25;       -- a finger on knobs 1-8
 local lastKnobNote = 32;
 
--- Preset up and down: step through the current plugin track's presets.
-local presetNotes = { [12] = 1, [13] = -1 };
+-- Preset up and down: the previous and next preset of the current plugin track, as in its list.
+local presetNotes = { [12] = -1, [13] = 1 };
 
 -- Never shown: Page - and + alone (14, 15, see above) and knob touch (25-32). Octave down and up (19, 20) change the
 -- keyboard itself, and the pedal (34-36) changes all the time.
@@ -292,6 +294,11 @@ function kompleteKontrolM32Controls.HandleMIDINoteOn(channel, note, velocity)
     local cursor = cursorNotes[note];
     if cursor ~= nil then
         mpc.controlSurface[cursor].Press();
+        return;
+    end
+
+    if note == playNote and heldButtons[shiftNote] ~= nil then
+        mpc.sequencer.PlayStart();
         return;
     end
 

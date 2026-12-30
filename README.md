@@ -134,10 +134,10 @@ To leave the knobs and the screen to the keyboard, set `useScreen` to `false` in
 | Loop | Loop on and off |
 | Metro | Metronome on and off |
 | Tempo | Tap tempo |
-| Play | Play |
+| Play | Play; Shift + Play = play from the start |
 | Rec | Record |
-| Stop | Stop |
-| Preset up / down | Next or previous plugin preset |
+| Stop | Stop; Shift + Stop = return to the start |
+| Preset up / down | Previous or next plugin preset |
 | < (M) | Previous knob page; Shift + < mutes the current track |
 | > (S) | Next knob page; Shift + > solos the current track |
 | Browser | Browser |
